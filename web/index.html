@@ -1,0 +1,122 @@
+<!doctype html>
+<html lang="en" data-source="live" data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="A closer look at Linux. Explore processes, file descriptors, inodes and sockets in one Rust toolkit.">
+  <meta name="theme-color" content="#101012">
+  <title>LinuxScope &mdash; Linux internals, made visible</title>
+  <link rel="icon" type="image/svg+xml" href="./favicon.svg">
+  <link rel="stylesheet" href="./style.css">
+  <script src="./demo-data.js" defer></script>
+  <script src="./app.js" defer></script>
+</head>
+<body>
+  <svg class="icon-definitions" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+    <symbol id="i-scope" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8"/><circle cx="12" cy="12" r="3"/><path d="M12 1v4m0 14v4M1 12h4m14 0h4"/></symbol>
+    <symbol id="i-grid" viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></symbol>
+    <symbol id="i-process" viewBox="0 0 24 24"><rect x="4" y="5" width="16" height="14" rx="3"/><path d="m8 10 3 2-3 2m6 0h3M8 2v3m8-3v3M8 19v3m8-3v3"/></symbol>
+    <symbol id="i-file" viewBox="0 0 24 24"><path d="M14 3H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9Zm0 0v6h6M8 13h8m-8 4h5"/></symbol>
+    <symbol id="i-graph" viewBox="0 0 24 24"><rect x="9" y="2" width="6" height="6" rx="1.5"/><rect x="2" y="16" width="6" height="6" rx="1.5"/><rect x="16" y="16" width="6" height="6" rx="1.5"/><path d="M12 8v4H5v4m7-4h7v4"/></symbol>
+    <symbol id="i-network" viewBox="0 0 24 24"><path d="M4 7h15m-4-4 4 4-4 4M20 17H5m4-4-4 4 4 4"/></symbol>
+    <symbol id="i-book" viewBox="0 0 24 24"><path d="M12 5C9 3 5 3 2 4v15c3-1 7-1 10 1 3-2 7-2 10-1V4c-3-1-7-1-10 1Zm0 0v15"/></symbol>
+    <symbol id="i-flask" viewBox="0 0 24 24"><path d="M8 3h8m-7 0v7l-5 8a2 2 0 0 0 2 3h12a2 2 0 0 0 2-3l-5-8V3M7 14h10"/></symbol>
+    <symbol id="i-search" viewBox="0 0 24 24"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 5 5"/></symbol>
+    <symbol id="i-refresh" viewBox="0 0 24 24"><path d="M20 7v5h-5M4 17v-5h5m-4-4a8 8 0 0 1 13-3l2 3M4 16l2 3a8 8 0 0 0 13-3"/></symbol>
+    <symbol id="i-arrow" viewBox="0 0 24 24"><path d="M5 12h14m-5-5 5 5-5 5"/></symbol>
+    <symbol id="i-chevron" viewBox="0 0 24 24"><path d="m9 6 6 6-6 6"/></symbol>
+    <symbol id="i-terminal" viewBox="0 0 24 24"><rect x="2" y="4" width="20" height="16" rx="3"/><path d="m6 9 3 3-3 3m6 0h5"/></symbol>
+    <symbol id="i-sun" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1 1m12 12 1 1M5 19l1-1M18 6l1-1"/></symbol>
+    <symbol id="i-github" viewBox="0 0 24 24"><path d="M9 19c-4 1-4-2-6-2m12 5v-4c0-1-.3-2-1-2 3-.4 6-1.5 6-6a5 5 0 0 0-1-3c.3-1 .3-2-.2-3-1-.3-3 1-3 1a11 11 0 0 0-6 0s-2-1.3-3-1C6.3 5 6.3 6 6.6 7a5 5 0 0 0-1 3c0 4.5 3 5.6 6 6-.7.4-1 1-1 2v4"/></symbol>
+    <symbol id="i-menu" viewBox="0 0 24 24"><path d="M4 6h16M4 12h16M4 18h16"/></symbol>
+    <symbol id="i-check" viewBox="0 0 24 24"><path d="m5 12 4 4L19 6"/></symbol>
+  </svg>
+  <button id="menu-backdrop" aria-label="Close navigation" tabindex="-1"></button>
+  <aside class="sidebar" aria-label="Workspace navigation">
+    <a class="brand" href="./"><span class="brand-mark"><svg class="icon"><use href="#i-scope"/></svg></span><span>LinuxScope</span><span class="version-pill">alpha</span></a>
+    <button id="open-search" class="workspace-search"><svg class="icon"><use href="#i-search"/></svg><span>Search anything...</span><kbd>Ctrl K</kbd></button>
+    <div class="workspace-label">Workspace</div>
+    <div class="host-switch"><span class="host-avatar"><svg class="icon"><use href="#i-terminal"/></svg></span><div><strong id="workspace-host">Local Linux</strong><small id="workspace-context">Read-only collector</small></div><span class="connection-dot" id="connection-dot"></span></div>
+    <div class="workspace-label resource-label">Explore</div>
+    <nav id="navigation" aria-label="Explore Linux">
+      <button class="nav-item active" data-view="overview"><svg class="icon"><use href="#i-grid"/></svg><span>Overview</span><kbd>1</kbd></button>
+      <button class="nav-item" data-view="processes"><svg class="icon"><use href="#i-process"/></svg><span>Processes</span><kbd>2</kbd></button>
+      <button class="nav-item" data-view="descriptors"><svg class="icon"><use href="#i-file"/></svg><span>File descriptors</span><kbd>3</kbd></button>
+      <button class="nav-item" data-view="graph"><svg class="icon"><use href="#i-graph"/></svg><span>Resource graph</span><kbd>4</kbd></button>
+      <button class="nav-item" data-view="sockets"><svg class="icon"><use href="#i-network"/></svg><span>Sockets</span><kbd>5</kbd></button>
+    </nav>
+    <div class="workspace-label resource-label">Understand</div>
+    <nav aria-label="Learn Linux">
+      <button class="nav-item" data-view="learn"><svg class="icon"><use href="#i-book"/></svg><span>Linux internals</span><kbd>6</kbd></button>
+      <button class="nav-item" data-view="lab"><svg class="icon"><use href="#i-flask"/></svg><span>FD playground</span><span class="new-label">LAB</span></button>
+    </nav>
+    <div class="sidebar-bottom">
+      <div class="sidebar-note"><span class="tiny-dot"></span><span id="sidebar-mode">Your machine. Your data.</span></div>
+      <p>One Rust binary.<br>A closer look at the operating system.</p>
+      <a class="sidebar-link" href="https://github.com/asancheza/linuxscope" target="_blank" rel="noopener noreferrer"><svg class="icon"><use href="#i-github"/></svg>Source on GitHub<svg class="icon small"><use href="#i-arrow"/></svg></a>
+      <div class="sidebar-version"><span>LinuxScope / 0.1.0</span><button id="shortcuts" aria-label="Keyboard shortcuts">?</button></div>
+    </div>
+  </aside>
+  <main>
+    <header class="topbar">
+      <div class="breadcrumb"><button id="menu-toggle" class="icon-button" aria-label="Toggle navigation" aria-expanded="false"><svg class="icon"><use href="#i-menu"/></svg></button><span>Workspace</span><span class="slash">/</span><span id="breadcrumb-view">Overview</span></div>
+      <div class="topbar-actions"><span class="mode-badge" id="mode-badge">CONNECTING</span><button class="icon-button" id="theme-toggle" aria-label="Switch to light theme"><svg class="icon"><use href="#i-sun"/></svg></button><a class="icon-button" href="https://github.com/asancheza/linuxscope" aria-label="LinuxScope on GitHub" target="_blank" rel="noopener noreferrer"><svg class="icon"><use href="#i-github"/></svg></a><span class="avatar" aria-label="LinuxScope workspace">LS</span></div>
+    </header>
+    <div class="page">
+      <div id="demo-notice" class="demo-notice" hidden><span class="demo-indicator"></span><span><strong>Interactive demo</strong><span class="notice-divider">/</span>Illustrative data, not your machine. Explore freely; no system commands run.</span><a href="https://github.com/asancheza/linuxscope#build-and-run" target="_blank" rel="noopener noreferrer">Run locally <span aria-hidden="true">&nearr;</span></a></div>
+      <section class="page-heading">
+        <div><div class="eyebrow" id="eyebrow">LINUX WORKSPACE</div><h1 id="page-title">System overview</h1><p id="subtitle">Understand what's running. Follow the resources. Find the why.</p></div>
+        <div class="page-actions"><button id="open-lab" class="button secondary"><svg class="icon"><use href="#i-flask"/></svg>Try a lab</button><button id="refresh" class="button"><svg class="icon"><use href="#i-refresh"/></svg>Refresh<kbd>R</kbd></button></div>
+      </section>
+      <div id="error" class="error-notice" role="alert" hidden><div id="error-text"></div><a id="try-demo" href="?demo=1">Explore the educational demo instead &rarr;</a></div>
+      <section class="stats" id="stats" aria-label="System observations">
+        <article class="stat"><span class="stat-label">Visible processes<svg class="icon"><use href="#i-process"/></svg></span><strong id="stat-processes">-</strong><small id="processes-note">Within this PID namespace</small></article>
+        <article class="stat"><span class="stat-label">Open descriptors<svg class="icon"><use href="#i-file"/></svg></span><strong id="stat-fds">-</strong><small id="fds-note">Across readable processes</small></article>
+        <article class="stat"><span class="stat-label">Memory used<svg class="icon"><use href="#i-grid"/></svg></span><strong id="stat-memory">-</strong><small id="memory-note">Total minus available</small><progress id="memory-bar" max="100" value="0" aria-label="System memory used percentage"></progress></article>
+        <article class="stat"><span class="stat-label">Load average<svg class="icon"><use href="#i-network"/></svg></span><strong id="stat-load">-</strong><small id="load-note">1 / 5 / 15 minute averages</small></article>
+      </section>
+      <div class="context-toolbar" id="context-toolbar" hidden><label for="pid-select">Process</label><select id="pid-select"><option value="">Select a process</option></select><span id="context-note">Observed targets; OFD sharing is unknown</span></div>
+      <section id="process-view" class="explorer" aria-label="Process explorer">
+        <div class="resource-panel">
+          <div class="panel-toolbar"><div class="panel-title">Processes<span class="count-pill" id="process-count">0</span></div><div class="search"><svg class="icon"><use href="#i-search"/></svg><input id="filter" type="search" aria-label="Filter processes" placeholder="Filter processes..." autocomplete="off"><kbd>/</kbd></div></div>
+          <div class="table-wrap"><table class="process-table"><thead><tr><th>NAME / PID</th><th>STATE</th><th>RSS</th><th>FDs</th><th><span class="sr-only">Inspect</span></th></tr></thead><tbody id="process-rows"></tbody></table><div id="process-empty" class="empty-state"><svg class="icon"><use href="#i-process"/></svg><h3>No processes in view</h3><p>Connect to a Linux host or open the educational demo.</p></div></div>
+          <div class="panel-footer"><span id="shown-count">0 processes</span><span><kbd>&uarr;</kbd> <kbd>&darr;</kbd> navigate<span class="notice-divider">/</span><kbd>Enter</kbd> inspect</span></div>
+        </div>
+        <aside class="inspector" aria-label="Process inspector">
+          <div class="inspector-heading"><span>Inspector</span><svg class="icon"><use href="#i-process"/></svg></div>
+          <div id="inspector-empty" class="inspector-empty"><div class="empty-symbol"><svg class="icon"><use href="#i-scope"/></svg></div><h3>A closer look</h3><p>Select a process to explore its<br>descriptors and kernel resources.</p></div>
+          <div id="inspector-content" hidden>
+            <div class="section-label">PROCESS</div><h2 id="detail-name"></h2><span class="state-badge" id="detail-state"></span>
+            <dl class="resource-meta" id="process-meta"></dl>
+            <div class="section-label divided">FOLLOW THE RESOURCES</div>
+            <div class="resource-shortcuts"><button data-view="descriptors"><svg class="icon"><use href="#i-file"/></svg>Descriptors<span id="detail-fds">0</span><svg class="icon small"><use href="#i-chevron"/></svg></button><button data-view="sockets"><svg class="icon"><use href="#i-network"/></svg>Sockets<span id="detail-sockets">0</span><svg class="icon small"><use href="#i-chevron"/></svg></button><button data-view="graph"><svg class="icon"><use href="#i-graph"/></svg>Resource graph<svg class="icon small"><use href="#i-chevron"/></svg></button></div>
+            <div class="section-label divided">INVESTIGATE IN YOUR TERMINAL</div><div id="quick-commands" class="command-list"></div>
+            <div id="unlinked-note" class="observation" hidden><span class="tiny-dot"></span><p id="unlinked-text"></p></div>
+          </div>
+        </aside>
+      </section>
+      <section id="descriptor-view" class="data-panel" hidden><div class="panel-toolbar"><div class="panel-title">Descriptor table<span class="count-pill" id="descriptor-count">0</span></div><span class="subtle">Offsets and identities from fdinfo / stat</span></div><div class="table-wrap wide-table"><table><thead><tr><th>FD</th><th>TYPE</th><th>TARGET</th><th>DEVICE : INODE</th><th>OFFSET</th><th>FLAGS / MOUNT</th></tr></thead><tbody id="descriptor-rows"></tbody></table><div class="selection-empty empty-state"><svg class="icon"><use href="#i-file"/></svg><h3>Follow an open descriptor</h3><p>Select a process above to inspect its descriptor table.</p></div></div><div class="panel-footer">FD numbers are process-local. A shared target does not prove a shared open file description.</div></section>
+      <section id="graph-view" class="data-panel" hidden><div class="panel-toolbar"><div class="panel-title">Resource relationships</div><span class="legend"><span class="tiny-dot"></span>Observed targets<span class="unknown-dot"></span>OFD identity unknown</span></div><div id="resource-graph"></div><div class="selection-empty empty-state"><svg class="icon"><use href="#i-graph"/></svg><h3>Everything is connected</h3><p>Select a process to follow its descriptors to filesystem and socket targets.</p></div><div class="graph-caveat"><svg class="icon"><use href="#i-book"/></svg><p><strong>A graph of observations, not assumptions.</strong> Matching inode, offset and flags cannot establish OFD sharing. The playground can show OFDs because it controls how descriptors are created.</p><button class="text-button" data-view="lab">Open playground &rarr;</button></div></section>
+      <section id="socket-view" class="data-panel" hidden><div class="panel-toolbar"><div class="panel-title">Process sockets<span class="count-pill" id="socket-count">0</span></div><span class="subtle">TCP / UDP / Unix</span></div><div class="table-wrap wide-table"><table><thead><tr><th>FD</th><th>PROTOCOL</th><th>LOCAL ENDPOINT</th><th>REMOTE ENDPOINT</th><th>STATE</th></tr></thead><tbody id="socket-rows"></tbody></table><div class="selection-empty empty-state"><svg class="icon"><use href="#i-network"/></svg><h3>Sockets are descriptors, too</h3><p>Select a process to correlate its sockets with namespace tables.</p></div></div><div class="panel-footer">Only readable TCP, UDP and Unix namespace entries are matched. Missing matches appear in collection warnings.</div></section>
+      <section id="learn-view" hidden>
+        <div class="concept-intro"><span class="section-label">THREE OBJECTS. THREE DIFFERENT LIFETIMES.</span><h2>A descriptor is not a file.</h2><p>Follow one <code>open()</code> call through the process and into the kernel.</p></div>
+        <div class="concept-grid"><article class="concept-card"><span class="step-number">01 / PROCESS</span><svg class="icon"><use href="#i-process"/></svg><h3>File descriptor</h3><p>A small integer indexing a process's descriptor table. FD 3 in one process is not FD 3 in another.</p><code>FD 3 &rarr; kernel reference</code></article><article class="concept-card"><span class="step-number">02 / KERNEL</span><svg class="icon"><use href="#i-file"/></svg><h3>Open file description</h3><p>The kernel object that holds an open file's offset and status flags. <code>dup()</code> and inherited descriptors can share it.</p><code>offset: 2 &middot; flags: O_RDWR</code></article><article class="concept-card"><span class="step-number">03 / FILESYSTEM</span><svg class="icon"><use href="#i-grid"/></svg><h3>Inode</h3><p>A filesystem object, not its pathname. Separate opens can reach the same inode through different open file descriptions.</p><code>device + inode identity</code></article></div>
+        <div class="learning-split"><article class="reading-card"><h3>The rule worth remembering</h3><blockquote>A file descriptor belongs to a process's descriptor table, an open file description belongs to the kernel, and an inode represents a filesystem object.</blockquote><p>Many FDs can reference one OFD. Many OFDs can reference one inode. Descriptor flags such as <code>FD_CLOEXEC</code> belong to the FD, not the OFD.</p><button class="button accent" data-view="lab">Make it click in the playground<svg class="icon"><use href="#i-arrow"/></svg></button></article><article class="reading-card"><h3>From concept to evidence</h3><div class="code-example"><span># List process descriptors</span><code>ls -l /proc/1234/fd</code><span># Observe offsets, flags and mount IDs</span><code>cat /proc/1234/fdinfo/3</code><span># Inspect limits and open targets</span><code>cat /proc/1234/limits<br>lsof -p 1234</code></div></article></div>
+        <details class="reading-card reference"><summary>Full explanation and important caveats</summary><pre id="explanation"></pre></details>
+      </section>
+      <section id="lab-view" hidden>
+        <div class="lab-banner"><svg class="icon"><use href="#i-flask"/></svg><div><strong>A small experiment. A real mental model.</strong><p>Browser simulation only. These controls do not execute syscalls or access your machine.</p></div><button id="lab-reset" class="button secondary"><svg class="icon"><use href="#i-refresh"/></svg>Reset</button></div>
+        <div class="lab-controls" aria-label="Simulated descriptor operations"><button class="button" data-operation="dup">dup(3)</button><button class="button" data-operation="open">open() again</button><button class="button" data-operation="fork">fork()</button><button class="button" data-operation="read">read(4, 1)</button><button class="button" data-operation="unlink">unlink()</button><button class="button" data-operation="close">close(3)</button><button class="button" data-operation="close-all">close all FDs</button></div>
+        <div class="lab-diagram" id="lab-diagram" aria-live="polite"></div>
+        <div class="learning-split"><article class="reading-card"><span class="section-label">EXPERIMENT LOG</span><ol class="lab-log" id="lab-log" aria-live="polite"></ol></article><article class="reading-card"><h3>Now observe the real thing</h3><p>The Rust CLI performs bounded operations on its own temporary file. On Linux it also demonstrates inherited OFD sharing after <code>fork()</code>.</p><div class="code-example"><code>linuxscope lab run fd-relations --hold 120</code></div><p>Inspect the printed PID in another terminal. No exhaustion, elevated privileges or unrelated process changes.</p><details><summary>Why might deleting a file not reclaim its space?</summary><p><code>unlink()</code> removes a directory entry. Other hard links and open references can keep the inode and data alive. Close the remaining references and remove remaining links before expecting reclamation.</p></details></article></div>
+      </section>
+      <article id="overview-insight" class="insight-strip"><div class="insight-icon"><svg class="icon"><use href="#i-book"/></svg></div><div><strong>The system makes more sense when you can follow the references.</strong><p>Process &rarr; descriptor &rarr; open file description &rarr; inode. Explore what each layer owns.</p></div><button class="text-button" data-view="learn">Understand the model<svg class="icon"><use href="#i-arrow"/></svg></button></article>
+      <details id="warnings-panel" class="warnings-panel"><summary><span class="tiny-dot"></span>Collection notes<span id="warning-count" class="count-pill">0</span></summary><pre id="warnings">No snapshot collected yet.</pre></details>
+    </div>
+    <footer class="statusbar"><span><span id="status-dot" class="tiny-dot"></span><span id="status" role="status">Connecting to collector...</span></span><span id="footer-source">procfs collector<span class="notice-divider">/</span>read-only</span></footer>
+  </main>
+  <dialog id="command-dialog" aria-label="Search navigation"><div class="palette-search"><svg class="icon"><use href="#i-search"/></svg><input id="command-filter" placeholder="Where would you like to go?" aria-label="Search navigation"><button id="command-close" class="text-button">Esc</button></div><div id="command-results"></div><div class="palette-footer">Navigate LinuxScope<span>Nothing here executes a shell command</span></div></dialog>
+  <dialog id="shortcut-dialog" aria-labelledby="shortcut-title"><div class="dialog-heading"><h2 id="shortcut-title">A little less clicking</h2><button class="text-button" id="shortcut-close">Close</button></div><dl class="shortcut-list"><dt>Search navigation</dt><dd><kbd>Ctrl / Cmd K</kbd></dd><dt>Switch section</dt><dd><kbd>1</kbd> &ndash; <kbd>7</kbd></dd><dt>Filter processes</dt><dd><kbd>/</kbd></dd><dt>Move between processes</dt><dd><kbd>&uarr;</kbd> <kbd>&darr;</kbd></dd><dt>Inspect process</dt><dd><kbd>Enter</kbd></dd><dt>Refresh snapshot</dt><dd><kbd>R</kbd></dd><dt>Keyboard shortcuts</dt><dd><kbd>?</kbd></dd></dl></dialog>
+  <div id="toast" class="toast" role="status" hidden></div>
+</body>
+</html>

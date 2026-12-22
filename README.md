@@ -1,0 +1,192 @@
+# LinuxScope
+
+**Linux internals, made visible.** A Rust CLI, TUI and embedded local web dashboard sharing one read-only collector.
+
+The web workspace uses a compact, Linear-inspired design: persistent navigation,
+process inventory and inspector, resource relationships, dark/light themes,
+keyboard navigation and a command palette. No frontend framework or runtime
+dependencies are required.
+
+## What works in this MVP
+
+- System memory, uptime, load averages and visible processes.
+- Process state, parent, threads, RSS, FD count and FD soft limit.
+- Descriptor targets, offsets, octal flags, mount IDs and device/inode identity.
+- TCP/UDP (IPv4/IPv6) and Unix sockets correlated with process descriptors.
+- Resource relationships in the web interface and JSON graph export.
+- Real, bounded `open` / `dup` / `fork` / `unlink` educational experiment.
+
+No eBPF, ELF analysis, syscall tracing, historical storage, automatic diagnosis,
+fleet monitoring or resource-exhaustion injection yet. This is not a replacement
+for `strace`, `perf`, `lsof` or a production monitoring system.
+
+## Build and run
+
+Requires a current stable Rust toolchain (Rust 1.96 or later recommended).
+
+```sh
+cargo build --release
+./target/release/linuxscope                   # interactive TUI, Linux only
+./target/release/linuxscope snapshot
+./target/release/linuxscope snapshot --json
+./target/release/linuxscope process 1234
+./target/release/linuxscope fd 1234 --json
+./target/release/linuxscope graph --pid 1234
+./target/release/linuxscope web --listen 127.0.0.1:8080
+./target/release/linuxscope explain fd
+./target/release/linuxscope lab list
+./target/release/linuxscope lab run fd-relations --hold 120
+```
+
+The web assets are embedded in the binary; Node.js and external CDNs are not required.
+Open the **numeric loopback URL** printed by the server, not `localhost`.
+The TUI supports arrows or `j`/`k`, Enter to inspect, Esc to return, `r` to refresh,
+and `q` or Ctrl-C to quit. Processes are ordered by PID; CPU percentages are not
+fabricated from a single sample. Web refresh is every 3 seconds; TUI every 2 seconds.
+
+### Educational web demo and GitHub Pages
+
+The GitHub Pages edition is a **static, illustrative dataset**, not a connection
+to your host. It cannot inspect your operating system or execute commands.
+The persistent demo banner identifies the data source; refreshing keeps the
+same fixed fixture. The browser FD playground is also explicitly a simulation.
+
+The same UI can be previewed locally with `linuxscope web`, then visiting
+`http://127.0.0.1:8080/?demo=1`. Without that explicit parameter, the local app
+uses the real collector and never substitutes demo data for collection errors.
+
+Build the static site with Node.js 20 or later:
+
+```sh
+node scripts/build-pages.mjs
+node --test tests/pages.test.mjs
+```
+
+`dist/` contains the complete site, including the licensed Inter font, with relative
+asset paths that work under a GitHub project Pages URL. Publish its contents to the
+`gh-pages` branch and configure Pages to deploy that branch's root. No Linux APIs,
+credentials or local process data are included. The source of truth remains `web/`;
+do not manually maintain a second copy of the interface.
+
+Navigation: `1`-`7` switch sections, `/` filters processes, arrows move between
+process rows, Enter inspects, `R` refreshes and Ctrl/Cmd-K opens navigation search.
+The UI theme toggle is session-local and does not store browser preferences.
+
+### Linux vs macOS
+
+Live collection requires Linux with `/proc` mounted. On macOS, the help,
+explanations and Unix FD lab work, but the lab skips its Linux fork demonstration.
+The web interface also opens for educational content, with an explicit error
+instead of live metrics. Monitoring fails rather than substituting simulated data.
+Use a Linux VM for full host inspection. A container shows its own PID/mount/network
+namespace view, **not your macOS host**.
+
+With an already running Linux Docker engine:
+
+```sh
+docker build -t linuxscope .
+docker run --rm -it linuxscope
+docker run --rm linuxscope snapshot --json
+docker run --rm linuxscope lab run fd-relations
+```
+
+The default container needs neither `--privileged` nor host `/proc` mounts. It sees
+only container-visible processes; kernel/global memory counters may still reflect
+the Linux VM host rather than the container's cgroup quota. For web access use a
+Linux VM and an SSH tunnel, rather than exposing the container port:
+
+```sh
+# On the Linux VM:
+linuxscope web --listen 127.0.0.1:8080
+# On your laptop, in another terminal:
+ssh -N -L 8080:127.0.0.1:8080 user@linux-vm
+```
+
+### FD lab
+
+```sh
+linuxscope lab run fd-relations --hold 120
+# In a second terminal, use the PID printed by the lab:
+linuxscope fd PID
+cat /proc/PID/fdinfo/FD
+lsof -p PID
+```
+
+The lab creates a private temporary directory and a ten-byte file, then verifies:
+
+1. A cloned descriptor shares the original's offset; a separate open does not.
+2. On Linux, a forked child can change the inherited OFD's offset seen by the parent.
+3. After unlink, the pathname is gone but the open file is still readable.
+4. All lab descriptors are closed and the directory is removed on normal completion.
+
+`--hold` is bounded to 0–300 seconds. No limits are changed, no unrelated process
+is touched, and no disk/memory/FD exhaustion is induced. Abrupt termination can
+leave the tiny temporary directory; the kernel closes process FDs on exit.
+
+## Interpret observations correctly
+
+> A file descriptor belongs to a process's descriptor table, an open file
+> description belongs to the kernel, and an inode represents a filesystem object.
+> Multiple descriptors can reference one OFD; multiple OFDs can reference one inode.
+
+Inode numbers need filesystem/device identity. Two FDs with the same inode,
+offset and flags do **not** prove shared OFDs. The graph deliberately connects
+descriptors to **observed targets** and does not invent OFD nodes or edges.
+The lab can demonstrate sharing because it controls how the FDs were created.
+The `unlinked` flag comes from link count, not a filename suffix.
+FD flags include descriptor-specific close-on-exec as exposed by Linux fdinfo.
+
+Collection is best-effort and non-atomic: processes exit, descriptors change,
+and inodes/PIDs can be reused. Selected PIDs are checked for reuse during a sample
+using start ticks. No cross-sample process lifetime identity is promised.
+Permission failures are surfaced as warnings, not zero counts; process details
+can fail independently. Use the same user as the target process where possible.
+Do not run the web server as root to bypass restrictions.
+
+Socket correlation reads the selected process's network namespace tables.
+Sockets from other namespaces or protocols may not be resolvable; warnings identify
+these gaps. The graph does not claim to reconstruct kernel reference counts.
+JSON encodes device/inode/mount identities and FD offsets as decimal strings
+(or `null`) so browser clients do not lose 64-bit precision.
+Anonymous inode targets are kept separate per FD in the graph: different anonymous
+kernel objects can expose the same device/inode pair.
+
+The web server is read-only and loopback-only, rejects foreign Host/Origin and
+cross-site browser requests, and has no authentication or TLS. It is intended for
+a trusted single-user workstation/VM, not a multi-user hosted service. Local
+software/users can still access it. It exposes process names, paths and endpoints;
+handle JSON exports accordingly. Labs are CLI-only and never callable over HTTP.
+Reading every visible process's FD directory costs work; refresh rates are fixed
+and this MVP is not designed for very large hosts.
+
+## Development
+
+```sh
+cargo fmt --check
+cargo clippy --all-targets -- -D warnings
+cargo test
+node --test tests/pages.test.mjs
+```
+
+Linux tests include actual duplicate/unlinked file and listening-socket collection.
+macOS tests cover parsing, graph semantics and the portable part of the FD lab.
+Browser fixtures and the project-Pages asset layout have dependency-free Node tests.
+
+## Layout
+
+`collector` and `model` form the shared library; `main`, `tui` and `web` consume it.
+`lab` holds the bounded experiment. `web/` contains dependency-free embedded assets.
+Keep this single crate until real module boundaries justify a Cargo workspace.
+
+## Next boundaries
+
+ELF metadata and memory maps, cgroup-aware metrics, then explicitly permissioned
+tracing. Advanced instrumentation and failure labs need their own isolation and
+capability design; they are not hidden behind placeholder commands here.
+
+## License
+
+MIT.
+
+The bundled Inter typeface is distributed under the SIL Open Font License 1.1;
+see `web/Inter-LICENSE.txt`.
