@@ -204,6 +204,10 @@ The following are planned, **not implemented in v0.1**:
   RSS/PSS, private/shared pages, page faults, swap and reclaim pressure.
 - Storage I/O rates, latency indicators, queue activity, filesystem space/inodes.
 - Interface throughput/errors/drops and TCP retransmission/queue evidence.
+- Traffic Inspector: select a process/connection, explicitly start and stop a
+  bounded capture, then inspect a frozen packet timeline with expandable
+  Ethernet/IP/TCP/UDP and visible DNS/HTTP fields. Include capture duration/size
+  limits, drop/truncation indicators and PCAP export.
 - Native Rust ELF headers, segments, sections, symbols and declared dependencies.
 - Both native Aya eBPF instrumentation and optional strace/perf/bpftrace adapters.
 - Evidence-backed diagnostic hypotheses and next investigation steps.
@@ -211,6 +215,14 @@ The following are planned, **not implemented in v0.1**:
 Instrumented tracing will need explicit permission and kernel capability checks;
 it must not silently auto-elevate, execute through a shell, or claim unsupported
 kernel features. Basic collection should remain useful without those backends.
+
+Traffic capture is planned, not currently available. `tcpdump` has no native PID
+filter: process attribution requires socket/flow correlation, with namespace
+and process-lifetime caveats, or explicitly permissioned eBPF instrumentation.
+Encrypted TLS application payloads must remain identified as encrypted, not
+presented as decoded HTTP. Capture privileges belong in an explicit helper, not
+an elevated web server; payload capture should be opt-in because it may contain
+sensitive data.
 
 ## License
 
