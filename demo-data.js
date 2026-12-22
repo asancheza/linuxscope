@@ -76,6 +76,102 @@ window.LinuxScopeDemo = (() => {
 
   return {
     defaultPid: 2481,
+    memory(pid) {
+      const process = pid == null ? null : processes.find((p) => p.pid === pid);
+      if (pid != null && !process) throw new Error(`PID ${pid} is not in the demo dataset`);
+      const rss = BigInt(process?.rss_bytes ?? 0);
+      return structuredClone({
+        pid, process_start_ticks: process ? String(process.start_ticks) : null,
+        host_bytes: { MemTotal: "17179869184", MemAvailable: "10995116278", MemFree: "4294967296",
+          Cached: "4294967296", SReclaimable: "536870912", AnonPages: "4294967296",
+          SwapTotal: "2147483648", SwapFree: "2147483648", Dirty: "40960", Slab: "805306368" },
+        process_bytes: process ? { VmSize: String(rss * 4n), VmRSS: String(rss),
+          RssAnon: String(rss * 3n / 4n), RssFile: String(rss / 4n), VmSwap: "0" } : null,
+        rollup_bytes: process ? { Rss: String(rss), Pss: String(rss * 7n / 8n),
+          Private_Dirty: String(rss * 3n / 4n), Shared_Clean: String(rss / 4n), Swap: "0" } : null,
+        mappings: process ? [
+          { start: "0x555555554000", end: "0x555555564000", size_bytes: "65536", permissions: "r-xp",
+            offset: "0x2000", device: "08:01", inode: "8420", path: `/usr/bin/${process.name}`, kind: "file-backed" },
+          { start: "0x555555800000", end: "0x555555a00000", size_bytes: "2097152", permissions: "rw-p",
+            offset: "0x0", device: "00:00", inode: "0", path: "[heap]", kind: "brk heap" },
+          { start: "0x7ffffffde000", end: "0x7ffffffff000", size_bytes: "135168", permissions: "rw-p",
+            offset: "0x0", device: "00:00", inode: "0", path: "[stack]", kind: "main stack" },
+        ] : null,
+        warnings: ["Fixed illustrative memory data; mappings are representative, not a complete address space."],
+        note: "Illustrative memory values, not your machine. Virtual size is not resident RAM. RSS includes shared pages; PSS apportions them. Cached/reclaimable counters overlap. [heap] does not include every allocation, and [stack] usually identifies only the main stack. Rollup values are process-wide; no memory contents are read. Cgroup limits and per-mapping residency are not collected.",
+      });
+    },
+    storage() {
+      const activity = {
+        read_iops: 100, write_iops: 40, read_bytes_per_second: 409600, write_bytes_per_second: 163840,
+        mean_read_ms: 1.8, mean_write_ms: 2.4, average_queue: 0.3, in_flight: 2,
+      };
+      return structuredClone({
+        interval_ms: 200,
+        mounts: [
+          { device: "252:1", root: "/", mountpoint: "/", fs_type: "ext4", source: "/dev/vda1", read_only: false,
+            total_bytes: "107374182400", free_bytes: "21474836480", available_bytes: "19327352832",
+            total_inodes: "6553600", free_inodes: "234567", capacity_note: null },
+          { device: "0:20", root: "/", mountpoint: "/run", fs_type: "tmpfs", source: "tmpfs", read_only: false,
+            total_bytes: "1073741824", free_bytes: "1063256064", available_bytes: "1063256064",
+            total_inodes: "100000", free_inodes: "99900", capacity_note: null },
+        ],
+        devices: [{ name: "vda", device: "252:0", ...activity }, { name: "vda1", device: "252:1", ...activity }],
+        warnings: ["Fixed illustrative storage activity, not your disks. vda and vda1 overlap."],
+        note: "Mount-namespace filesystems and kernel block-device activity are different scopes. Partitions, stacked devices and repeated mounts overlap; do not sum all rows. Latency is a completed-read/write mean, not a percentile. No recursive directory scan or file contents are read. Network/FUSE/unknown capacity queries are skipped. Kernel counters are not a container's quota.",
+      });
+    },
+    binary(pid) {
+      const process = processes.find((p) => p.pid === pid);
+      if (!process) throw new Error(`PID ${pid} is not in the demo dataset`);
+      return structuredClone({
+        path: `/usr/bin/${process.name}`, pid, process_start_ticks: String(process.start_ticks),
+        file_bytes: 131072, class: "ELF64", byte_order: "little-endian", architecture: "x86_64",
+        elf_type: "ET_DYN (PIE or shared object)", entry: "0x2380",
+        interpreter: "/lib64/ld-linux-x86-64.so.2", needed_libraries: ["libc.so.6"],
+        static_symbol_entries: 0, dynamic_symbol_entries: 122,
+        segments: [
+          { kind: "LOAD", permissions: "R--", offset: "0x0", virtual_address: "0x0", file_bytes: "8192", memory_bytes: "8192" },
+          { kind: "LOAD", permissions: "R-X", offset: "0x2000", virtual_address: "0x2000", file_bytes: "65536", memory_bytes: "65536" },
+          { kind: "LOAD", permissions: "RW-", offset: "0x12000", virtual_address: "0x12000", file_bytes: "4096", memory_bytes: "8192" },
+        ],
+        sections: [
+          { name: ".text", address: "0x2380", offset: "0x2380", size_bytes: "32768" },
+          { name: ".data", address: "0x12000", offset: "0x12000", size_bytes: "4096" },
+          { name: ".bss", address: "0x13000", offset: "0x13000", size_bytes: "4096" },
+        ],
+        note: "Illustrative ELF layout only; no file was parsed or executed by this demo. ELF entry is not necessarily main or the first runtime instruction: the interpreter may run first. Runtime addresses may include a load bias. .bss occupies memory but has no corresponding initialized file contents.",
+      });
+    },
+    cpu(pid) {
+      const process = pid == null ? null : processes.find((p) => p.pid === pid);
+      if (pid != null && !process) throw new Error(`PID ${pid} is not in the demo dataset`);
+      const cpus = [25, 15, 12, 8, 99, 10, 90, 20].map((busy, i) => ({
+        name: `cpu${i}`, busy_percent: busy, user_percent: busy * 0.8, system_percent: busy * 0.2,
+        idle_percent: 100 - busy, iowait_percent: 0, steal_percent: 0,
+      }));
+      const aggregate = { name: "cpu" };
+      for (const key of ["busy_percent", "user_percent", "system_percent", "idle_percent", "iowait_percent", "steal_percent"]) {
+        aggregate[key] = cpus.reduce((sum, cpu) => sum + cpu[key], 0) / cpus.length;
+      }
+      return structuredClone({
+        captured_unix_ms: 1797970560000, interval_ms: 200, logical_cpus: cpus.length,
+        cpus: [aggregate, ...cpus], context_switches_per_second: 1240, pid,
+        process_start_ticks: process ? String(process.start_ticks) : null,
+        threads: process ? Array.from({ length: process.threads }, (_, index) => {
+          const cpu = pid === 2481 ? [0.2, 98, 85.7, 0.1, 0.4, 0.3, 0.2, 0.1][index] : index ? 0 : 2;
+          return {
+            tid: process.pid + index, start_ticks: String(process.start_ticks + index),
+            name: index ? `worker-${index}` : process.name, state: cpu > 80 ? "R" : "S",
+            cpu_percent: cpu, last_cpu: index === 1 ? 4 : index === 2 ? 6 : index % 8,
+            allowed_cpus: "0-7", nice: 0, voluntary_switches_per_second: index ? 12 : 42,
+            involuntary_switches_per_second: cpu > 80 ? 8 : 0,
+            wait_channel: cpu > 80 ? null : index ? "futex_wait_queue" : "do_epoll_wait",
+          };
+        }) : null,
+        warnings: ["Fixed illustrative CPU/thread sample, not observed kernel activity."],
+      });
+    },
     snapshot(pid) {
       return structuredClone({
         schema_version: 1, captured_unix_ms: 1797970560000,
