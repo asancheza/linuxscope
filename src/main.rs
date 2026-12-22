@@ -1,7 +1,8 @@
 use anyhow::Result;
 use clap::{Parser, Subcommand};
 use linuxscope::{
-    FD_EXPLANATION, binary, collector, cpu, debugger, lab, memory, storage, tui, web,
+    FD_EXPLANATION, binary, boot, collector, cpu, debugger, lab, memory, resolver, storage,
+    tracing, traffic, tui, web,
 };
 use std::ffi::OsString;
 use std::net::SocketAddr;
@@ -79,7 +80,60 @@ enum Command {
         pid: Option<u32>,
         #[arg(long)]
         json: bool,
+        #[arg(long, default_value_t = 250, value_parser = clap::value_parser!(u64).range(50..=2000))]
+        interval_ms: u64,
     },
+    /// Capture bounded actual packets correlated to a PID's initial sockets (Linux/CAP_NET_RAW)
+    Capture {
+        pid: u32,
+        #[arg(long, conflicts_with = "namespace_endpoint_ip")]
+        socket_inode: Option<String>,
+        /// Explicit broader scope: ANY process using this namespace endpoint, not PID ownership
+        #[arg(long, requires = "endpoint_port")]
+        namespace_endpoint_ip: Option<std::net::IpAddr>,
+        #[arg(long, requires = "namespace_endpoint_ip", value_parser = clap::value_parser!(u16).range(1..))]
+        endpoint_port: Option<u16>,
+        #[arg(long, default_value = "both", value_parser = ["tcp", "udp", "both"])]
+        endpoint_protocol: String,
+        #[arg(long, default_value_t = 5000, value_parser = clap::value_parser!(u64).range(100..=30000))]
+        duration_ms: u64,
+        /// Write actual captured bytes after stopping; existing output is never overwritten
+        #[arg(long)]
+        pcap: Option<PathBuf>,
+    },
+    /// Attach installed strace or perf stat to initially observed selected threads, bounded
+    Trace {
+        pid: u32,
+        #[arg(long, value_parser = ["strace", "perf-stat"], default_value = "strace")]
+        backend: String,
+        #[arg(long, value_delimiter = ',')]
+        tids: Vec<u32>,
+        #[arg(long, default_value_t = 2000, value_parser = clap::value_parser!(u64).range(100..=30000))]
+        duration_ms: u64,
+    },
+    /// Browse/measure metadata beneath an explicit root without following symlinks
+    Files {
+        #[arg(long, default_value = ".")]
+        root: PathBuf,
+        #[arg(default_value = ".")]
+        path: PathBuf,
+        /// Explicit bounded recursive metadata scan instead of directory listing
+        #[arg(long)]
+        scan: bool,
+    },
+    /// Sample a selected process's I/O and inspect its open-deleted descriptors
+    Io {
+        pid: u32,
+        #[arg(long, default_value_t = 250, value_parser = clap::value_parser!(u64).range(50..=2000))]
+        interval_ms: u64,
+    },
+    /// Read current-boot evidence and optional systemd service details; not a GRUB trace
+    Boot {
+        #[arg(long)]
+        unit: Option<String>,
+    },
+    /// Read selected-process NSS/hosts/resolv.conf configuration, never issue DNS queries
+    Resolver { pid: u32 },
     /// Filesystem capacity/inodes and sampled block-device I/O (no directory scan)
     Disk {
         #[arg(long)]
@@ -96,6 +150,14 @@ enum Command {
     Web {
         #[arg(long, default_value = "127.0.0.1:8080")]
         listen: SocketAddr,
+        #[arg(long, default_value = ".")]
+        storage_root: PathBuf,
+        /// Permit explicit bounded capture POSTs; still requires CAP_NET_RAW
+        #[arg(long)]
+        enable_capture: bool,
+        /// Permit explicit bounded strace/perf attachment POSTs
+        #[arg(long)]
+        enable_tracing: bool,
     },
     /// Explain an internals concept (available without Linux)
     Explain {
@@ -121,6 +183,36 @@ enum LabCommand {
     },
 }
 
+fn wait_or_interrupt(duration_ms: u64, start: impl FnOnce() -> Result<()>) -> Result<()> {
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()?
+        .block_on(async {
+            #[cfg(unix)]
+            let mut interrupt =
+                tokio::signal::unix::signal(tokio::signal::unix::SignalKind::interrupt())?;
+            start()?;
+            #[cfg(unix)]
+            {
+                if matches!(
+                    tokio::time::timeout(Duration::from_millis(duration_ms), interrupt.recv())
+                        .await,
+                    Ok(None)
+                ) {
+                    anyhow::bail!("interrupt signal stream closed");
+                }
+                Ok(())
+            }
+            #[cfg(not(unix))]
+            match tokio::time::timeout(Duration::from_millis(duration_ms), tokio::signal::ctrl_c())
+                .await
+            {
+                Ok(result) => result.map_err(Into::into),
+                Err(_) => Ok(()),
+            }
+        })
+}
+
 fn main() -> Result<()> {
     match Cli::parse().command.unwrap_or(Command::Top) {
         Command::Top => tui::run(),
@@ -139,7 +231,133 @@ fn main() -> Result<()> {
         Command::Lab {
             command: LabCommand::Run { hold, .. },
         } => lab::run(hold),
-        Command::Web { listen } => web::run(listen),
+        Command::Web {
+            listen,
+            storage_root,
+            enable_capture,
+            enable_tracing,
+        } => web::run(web::WebOptions {
+            listen,
+            storage_root,
+            enable_capture,
+            enable_tracing,
+        }),
+        Command::Capture {
+            pid,
+            socket_inode,
+            namespace_endpoint_ip,
+            endpoint_port,
+            endpoint_protocol,
+            duration_ms,
+            pcap,
+        } => {
+            let manager = traffic::CaptureManager::new();
+            if namespace_endpoint_ip.is_some() {
+                eprintln!(
+                    "Explicit NAMESPACE ENDPOINT scope: traffic may belong to ANY process. Selected PID provides namespace/lifetime context only, not ownership."
+                );
+            }
+            wait_or_interrupt(duration_ms, || {
+                manager
+                    .start(traffic::CaptureOptions {
+                        pid,
+                        socket_inode,
+                        endpoint: namespace_endpoint_ip.map(|address| traffic::CaptureEndpoint {
+                            address: address.to_string(),
+                            port: endpoint_port.expect("required by CLI"),
+                            protocol: match endpoint_protocol.as_str() {
+                                "tcp" => traffic::CaptureProtocol::Tcp,
+                                "udp" => traffic::CaptureProtocol::Udp,
+                                _ => traffic::CaptureProtocol::Both,
+                            },
+                        }),
+                        duration_ms,
+                        ..Default::default()
+                    })
+                    .map(|_| ())
+            })?;
+            let report = manager.stop()?;
+            if let Some(path) = pcap {
+                use std::io::Write;
+                let mut options = std::fs::OpenOptions::new();
+                options.write(true).create_new(true);
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::OpenOptionsExt;
+                    options.mode(0o600);
+                }
+                let mut file = options.open(path)?;
+                file.write_all(&manager.pcap()?)?;
+            }
+            println!("{}", serde_json::to_string_pretty(&report)?);
+            if report.error.is_some() {
+                anyhow::bail!("capture failed; see report");
+            }
+            Ok(())
+        }
+        Command::Trace {
+            pid,
+            backend,
+            tids,
+            duration_ms,
+        } => {
+            let manager = tracing::TraceManager::new();
+            let mut options = tracing::TraceOptions::for_pid(pid);
+            options.backend = if backend == "strace" {
+                tracing::TraceBackend::Strace
+            } else {
+                tracing::TraceBackend::PerfStat
+            };
+            options.duration_ms = duration_ms;
+            options.tids = tids;
+            wait_or_interrupt(duration_ms, || manager.start(options).map(|_| ()))?;
+            let report = manager.stop()?;
+            println!("{}", serde_json::to_string_pretty(&report)?);
+            if matches!(report.state, tracing::TraceState::Failed) {
+                anyhow::bail!("trace failed; see diagnostics");
+            }
+            Ok(())
+        }
+        Command::Files { root, path, scan } => {
+            let explorer = storage::FilesystemExplorer::new(root.canonicalize()?)?;
+            let report = if scan {
+                serde_json::to_value(explorer.scan(&path, storage::ScanLimits::default())?)?
+            } else {
+                serde_json::to_value(explorer.list(&path, 500)?)?
+            };
+            println!("{}", serde_json::to_string_pretty(&report)?);
+            Ok(())
+        }
+        Command::Io { pid, interval_ms } => {
+            let inspection = collector::snapshot(Some(pid))?
+                .selected
+                .ok_or_else(|| anyhow::anyhow!("process unavailable"))?;
+            let io = storage::sample_process_io(pid, Duration::from_millis(interval_ms))?;
+            if io.process_start_ticks != inspection.process.start_ticks.to_string() {
+                anyhow::bail!("process identity changed between FD inspection and I/O sample");
+            }
+            println!(
+                "{}",
+                serde_json::to_string_pretty(
+                    &serde_json::json!({ "io": io, "open_deleted": storage::open_deleted(&inspection) })
+                )?
+            );
+            Ok(())
+        }
+        Command::Boot { unit } => {
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&boot::report(unit.as_deref())?)?
+            );
+            Ok(())
+        }
+        Command::Resolver { pid } => {
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&resolver::inspect(pid)?)?
+            );
+            Ok(())
+        }
         Command::Graph { pid } => {
             let state = collector::snapshot(Some(pid))?;
             println!(
@@ -227,8 +445,12 @@ fn main() -> Result<()> {
             Ok(())
         }
         Command::Debug { program, args } => debugger::run(&program, &args),
-        Command::Memory { pid, json } => {
-            let report = memory::inspect(pid)?;
+        Command::Memory {
+            pid,
+            json,
+            interval_ms,
+        } => {
+            let report = memory::sample(pid, Duration::from_millis(interval_ms))?;
             if json {
                 println!("{}", serde_json::to_string_pretty(&report)?);
             } else {
@@ -262,6 +484,13 @@ fn main() -> Result<()> {
                     );
                 }
                 println!("\n{}", report.note);
+                println!(
+                    "\nAdvanced memory (exact counters; unavailable fields remain null):\n{}",
+                    serde_json::to_string_pretty(&serde_json::json!({
+                        "pressure": report.pressure, "cgroup": report.cgroup,
+                        "regions": report.regions, "fault_rates": report.fault_rates
+                    }))?
+                );
                 for warning in report.warnings {
                     eprintln!("warning: {}", warning.escape_debug());
                 }

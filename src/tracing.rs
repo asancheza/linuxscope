@@ -915,6 +915,24 @@ mod tests {
     }
 
     #[test]
+    fn perf_preserves_modifiers_on_actual_software_and_unsupported_hardware_events() {
+        let mut report = report(&[20]);
+        perf::line(
+            "1.00\tmsec\ttask-clock:u\t996668\t100.00\t0.008\tCPUs utilized",
+            &mut report,
+        );
+        perf::line("<not supported>\t\tcycles:u\t0\t100.00\t\t", &mut report);
+        perf::line("4\t\tunknown-event:u\t0\t100.00", &mut report);
+        assert_eq!(report.counters.len(), 2);
+        assert_eq!(report.counters[0].event, "task-clock:u");
+        assert_eq!(report.counters[0].value, Some(1.0));
+        assert_eq!(report.counters[1].event, "cycles:u");
+        assert_eq!(report.counters[1].value, None);
+        assert_eq!(report.counters[1].availability, "<not supported>");
+        assert_eq!(report.diagnostics.len(), 1);
+    }
+
+    #[test]
     fn bounds_reject_invalid_options_before_launch() {
         let mut options = TraceOptions::for_pid(0);
         assert!(options.validate().is_err());

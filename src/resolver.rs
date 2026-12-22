@@ -551,8 +551,11 @@ pub(crate) mod native {
             let (dir, target) = fixture();
             fs::write(dir.path().join("etc/hosts"), "192.0.2.2 fixture\n").unwrap();
             use std::os::unix::fs::PermissionsExt;
-            fs::set_permissions(dir.path().join("etc/hosts"), fs::Permissions::from_mode(0))
-                .unwrap();
+            fs::set_permissions(
+                dir.path().join("etc/hosts"),
+                fs::Permissions::from_mode(0o0),
+            )
+            .unwrap();
             assert!(target.read_config("/etc/hosts").is_err());
             assert!(target.read_config("/etc/resolv.conf").is_err());
         }

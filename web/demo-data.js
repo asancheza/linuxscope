@@ -76,6 +76,43 @@ window.LinuxScopeDemo = (() => {
 
   return {
     defaultPid: 2481,
+    resolver(pid) {
+      const process = processes.find((entry) => entry.pid === pid);
+      if (!process) throw new Error(`PID ${pid} is not in the demo dataset`);
+      const ns = { device: "4", inode: "4026531840" };
+      return structuredClone({
+        schema_version: 1,
+        context: { process: { pid, name: process.name, start_ticks: String(process.start_ticks) }, root: { device: "2049", inode: "2" }, mount_namespace: ns, network_namespace: ns, pid_namespace: ns },
+        nsswitch: { path: "/etc/nsswitch.conf", text: "# Illustrative fixture only\nhosts: files resolve [!UNAVAIL=return] dns\n" },
+        hosts: { path: "/etc/hosts", text: "# Illustrative fixture only\n127.0.0.1 localhost\n" },
+        resolv_conf: { path: "/etc/resolv.conf", text: "# Illustrative fixture only\nnameserver 127.0.0.53\nsearch example.test\n" },
+        hosts_policy: [{ service: "files", actions: [] }, { service: "resolve", actions: ["[!UNAVAIL=return]"] }, { service: "dns", actions: [] }],
+        hosts_entries: [{ address: "127.0.0.1", names: ["localhost"] }],
+        resolver: { nameservers: ["127.0.0.53"], search: ["example.test"], domain: null, options: [] },
+        possible_resolution_path: ["Illustrative configuration/explanation, NOT an observed timeline.", "NSS may consult files, caches or a resolver; applications may ignore these files."],
+        limitations: ["No DNS query or dynamic NSS/library observation. Wire DNS does not prove a getaddrinfo call.", "Fresh DNS sockets can be missed by initial-process-socket capture; namespace endpoint scope is broader and not PID attribution."],
+        warnings: ["Illustrative resolver fixture; no files were read."],
+      });
+    },
+    boot(unit) {
+      if (unit && unit !== "example.service") throw new Error("The illustrative demo includes only example.service.");
+      const process = processes.find((entry) => entry.pid === 2481);
+      return structuredClone({
+        schema_version: 1, scope: "ILLUSTRATIVE boot evidence map; not your host or a GRUB recording.",
+        boot_id: "00000000-0000-0000-0000-000000000001", boot_unix_seconds: 1797710718,
+        uptime_seconds: 259842, kernel_release: "6.8.0 (illustrative)", kernel_cmdline: "(illustrative; no host command line)",
+        pid1: { process: { pid: 1, start_ticks: "112", name: "systemd" }, executable: "/usr/lib/systemd/systemd", pid_namespace: { device: "4", inode: "4026531840" }, mount_namespace: null },
+        stages: [
+          { stage: "Firmware / GRUB", availability: "unavailable", detail: "No GRUB execution recording or measured timing is provided by this fixture.", sources: [] },
+          { stage: "Kernel", availability: "observed (illustrative)", detail: "Illustrative current-kernel identity; not a historical execution trace.", sources: ["/proc/cmdline", "/proc/uptime"] },
+          { stage: "PID1 / services", availability: "observed (illustrative)", detail: "Illustrative namespace PID1. In a real container this need not be the host init.", sources: ["/proc/1/stat"] },
+        ],
+        systemd_timing: null, critical_chain: null, current_boot_journal: null, kernel_log: null,
+        selected_unit: unit ? { name: unit, properties: { Description: "Illustrative API service" }, command: null, main_pid: process.pid, main_process: { pid: process.pid, start_ticks: String(process.start_ticks), name: process.name }, main_process_cgroup_verified: true } : null,
+        limitations: ["Illustrative fixture only; earlier boot stages and systemd logs are not fabricated.", "No service operation or boot configuration edit is available."],
+        warnings: ["Illustrative data; no boot commands or host reads occurred."],
+      });
+    },
     memory(pid) {
       const process = pid == null ? null : processes.find((p) => p.pid === pid);
       if (pid != null && !process) throw new Error(`PID ${pid} is not in the demo dataset`);
@@ -97,8 +134,16 @@ window.LinuxScopeDemo = (() => {
           { start: "0x7ffffffde000", end: "0x7ffffffff000", size_bytes: "135168", permissions: "rw-p",
             offset: "0x0", device: "00:00", inode: "0", path: "[stack]", kind: "main stack" },
         ] : null,
+        pressure: { some: { avg10: 0.12, avg60: 0.08, avg300: 0.03, total_us: "120000" }, full: { avg10: 0, avg60: 0, avg300: 0, total_us: "2000" } },
+        cgroup: process ? { version: "v2 (illustrative)", membership_path: "/demo.slice",
+          bytes: { "memory.current": String(rss * 2n), "memory.max": "1073741824", "memory.high": "max", "memory.swap.current": "0" },
+          events: { low: "0", high: "0", max: "0", oom: "0", oom_kill: "0" }, note: "Illustrative cgroup, not host-wide memory." } : null,
+        fault_rates: process ? { interval_ms: 200, minor_faults: "4", major_faults: "0", minor_per_second: 20, major_per_second: 0 } : null,
+        regions: process ? { partial: true, warnings: ["Representative illustrative region only; not a complete process."],
+          regions: [{ mapping: { start: "0x555555800000", end: "0x555555a00000", size_bytes: "2097152", path: "[heap]", permissions: "rw-p" },
+            bytes: { Rss: "1048576", Pss: "1048576", Private_Dirty: "1048576", Shared_Clean: "0" } }] } : null,
         warnings: ["Fixed illustrative memory data; mappings are representative, not a complete address space."],
-        note: "Illustrative memory values, not your machine. Virtual size is not resident RAM. RSS includes shared pages; PSS apportions them. Cached/reclaimable counters overlap. [heap] does not include every allocation, and [stack] usually identifies only the main stack. Rollup values are process-wide; no memory contents are read. Cgroup limits and per-mapping residency are not collected.",
+        note: "Illustrative memory values, not your machine. Virtual size is not resident RAM. RSS includes shared pages; PSS apportions them. Cached/reclaimable counters overlap. [heap] does not include every allocation, and [stack] usually identifies only the main stack. Rollup values are process-wide; per-region values and cgroup/PSI/faults are separate illustrative examples. No memory contents or allocation stacks.",
       });
     },
     storage() {

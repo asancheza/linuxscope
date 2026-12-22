@@ -1,15 +1,286 @@
-use crate::{FD_EXPLANATION, binary, collector, cpu, memory, storage};
+use crate::{
+    FD_EXPLANATION, binary, boot, collector, cpu, memory, resolver, storage, tracing, traffic,
+};
 use anyhow::{Result, bail};
 use axum::{
     Json, Router,
-    extract::{Query, Request},
+    extract::{Query, Request, State},
     http::{HeaderValue, StatusCode, header},
     middleware::{self, Next},
     response::{Html, IntoResponse, Response},
-    routing::get,
+    routing::{get, post},
 };
 use serde::Deserialize;
-use std::net::SocketAddr;
+use std::{net::SocketAddr, path::PathBuf, sync::Arc};
+
+pub struct WebOptions {
+    pub listen: SocketAddr,
+    pub storage_root: PathBuf,
+    pub enable_capture: bool,
+    pub enable_tracing: bool,
+}
+
+struct AppState {
+    capture: traffic::CaptureManager,
+    tracing: tracing::TraceManager,
+    storage: Result<storage::FilesystemExplorer, String>,
+    storage_root: PathBuf,
+    enable_capture: bool,
+    enable_tracing: bool,
+}
+
+fn unavailable(message: impl Into<String>) -> Response {
+    (
+        StatusCode::FORBIDDEN,
+        Json(serde_json::json!({ "error": message.into() })),
+    )
+        .into_response()
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct StartCapture {
+    pid: u32,
+    start_ticks: String,
+    socket_inode: Option<String>,
+    duration_ms: u64,
+    endpoint: Option<EndpointInput>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct EndpointInput {
+    address: String,
+    port: u16,
+    protocol: EndpointProtocol,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum EndpointProtocol {
+    Tcp,
+    Udp,
+    Both,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct StartTrace {
+    pid: u32,
+    start_ticks: String,
+    tids: Vec<u32>,
+    backend: tracing::TraceBackend,
+    duration_ms: u64,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Empty {}
+
+async fn capabilities(State(state): State<Arc<AppState>>) -> Response {
+    Json(serde_json::json!({
+        "linux": cfg!(target_os = "linux"),
+        "capture_enabled": state.enable_capture,
+        "tracing_enabled": state.enable_tracing,
+        "storage_root": state.storage_root,
+        "storage_error": state.storage.as_ref().err(),
+        "capture_note": "Requires Linux AF_PACKET and CAP_NET_RAW in the same network namespace; initially observed socket scope only. No TLS decryption.",
+        "tracing_note": "Requires installed strace/perf and kernel attach permissions. No eBPF. Never runs arbitrary commands or elevates privileges."
+    })).into_response()
+}
+
+async fn capture_start(
+    State(state): State<Arc<AppState>>,
+    Json(input): Json<StartCapture>,
+) -> Response {
+    if !state.enable_capture {
+        return unavailable(
+            "Capture disabled; restart with --enable-capture for explicit bounded capture.",
+        );
+    }
+    if !(100..=30_000).contains(&input.duration_ms) {
+        return unavailable("Web capture duration must be 100–30000 ms.");
+    }
+    collect_json(move || {
+        state.capture.start(traffic::CaptureOptions {
+            pid: input.pid,
+            expected_start_ticks: Some(input.start_ticks),
+            socket_inode: input.socket_inode,
+            endpoint: input.endpoint.map(|endpoint| traffic::CaptureEndpoint {
+                address: endpoint.address,
+                port: endpoint.port,
+                protocol: match endpoint.protocol {
+                    EndpointProtocol::Tcp => traffic::CaptureProtocol::Tcp,
+                    EndpointProtocol::Udp => traffic::CaptureProtocol::Udp,
+                    EndpointProtocol::Both => traffic::CaptureProtocol::Both,
+                },
+            }),
+            duration_ms: input.duration_ms,
+            max_packets: 500,
+            max_bytes: 2 * 1024 * 1024,
+            ..Default::default()
+        })
+    })
+    .await
+}
+
+async fn capture_poll(State(state): State<Arc<AppState>>) -> Response {
+    collect_json(move || state.capture.poll()).await
+}
+
+async fn capture_stop(State(state): State<Arc<AppState>>, Json(_): Json<Empty>) -> Response {
+    if !state.enable_capture {
+        return unavailable("Capture disabled at server startup.");
+    }
+    collect_json(move || state.capture.stop()).await
+}
+
+async fn capture_pcap(State(state): State<Arc<AppState>>) -> Response {
+    match tokio::task::spawn_blocking(move || state.capture.pcap()).await {
+        Ok(Ok(bytes)) => (
+            [
+                (header::CONTENT_TYPE, "application/vnd.tcpdump.pcap"),
+                (
+                    header::CONTENT_DISPOSITION,
+                    "attachment; filename=\"linuxscope-capture.pcap\"",
+                ),
+            ],
+            bytes,
+        )
+            .into_response(),
+        Ok(Err(error)) => (
+            StatusCode::UNPROCESSABLE_ENTITY,
+            Json(serde_json::json!({"error": format!("{error:#}")})),
+        )
+            .into_response(),
+        Err(error) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({"error": error.to_string()})),
+        )
+            .into_response(),
+    }
+}
+
+async fn trace_start(
+    State(state): State<Arc<AppState>>,
+    Json(input): Json<StartTrace>,
+) -> Response {
+    if !state.enable_tracing {
+        return unavailable(
+            "Tracing disabled; restart with --enable-tracing for explicit bounded attachment.",
+        );
+    }
+    collect_json(move || {
+        state.tracing.start(tracing::TraceOptions {
+            pid: input.pid,
+            expected_start_ticks: Some(input.start_ticks),
+            tids: input.tids,
+            backend: input.backend,
+            duration_ms: input.duration_ms,
+            max_events: 1000,
+            max_output_bytes: 1024 * 1024,
+            max_argument_bytes: 128,
+        })
+    })
+    .await
+}
+
+async fn trace_poll(State(state): State<Arc<AppState>>) -> Response {
+    collect_json(move || state.tracing.snapshot()).await
+}
+
+async fn trace_stop(State(state): State<Arc<AppState>>, Json(_): Json<Empty>) -> Response {
+    if !state.enable_tracing {
+        return unavailable("Tracing disabled at server startup.");
+    }
+    collect_json(move || state.tracing.stop()).await
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct StoragePath {
+    path: PathBuf,
+}
+
+async fn storage_browse(
+    State(state): State<Arc<AppState>>,
+    Query(input): Query<StoragePath>,
+) -> Response {
+    collect_json(move || {
+        state
+            .storage
+            .as_ref()
+            .map_err(|error| anyhow::anyhow!("{error}"))?
+            .list(&input.path, 500)
+    })
+    .await
+}
+
+async fn storage_scan(
+    State(state): State<Arc<AppState>>,
+    Json(input): Json<StoragePath>,
+) -> Response {
+    collect_json(move || {
+        state
+            .storage
+            .as_ref()
+            .map_err(|error| anyhow::anyhow!("{error}"))?
+            .scan(
+                &input.path,
+                storage::ScanLimits {
+                    max_entries: 5000,
+                    max_depth: 8,
+                    max_duration: std::time::Duration::from_millis(250),
+                },
+            )
+    })
+    .await
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ProcessIdentity {
+    pid: u32,
+    start_ticks: String,
+}
+
+async fn storage_process(Query(input): Query<ProcessIdentity>) -> Response {
+    collect_json(move || {
+        let inspection = collector::snapshot(Some(input.pid))?
+            .selected
+            .ok_or_else(|| anyhow::anyhow!("selected process inspection unavailable"))?;
+        if inspection.process.start_ticks.to_string() != input.start_ticks {
+            bail!("selected process identity changed");
+        }
+        let io = storage::sample_process_io(input.pid, std::time::Duration::from_millis(200))?;
+        if io.process_start_ticks != input.start_ticks {
+            bail!("selected process identity changed during I/O sampling");
+        }
+        Ok(serde_json::json!({ "io": io, "open_deleted": storage::open_deleted(&inspection) }))
+    })
+    .await
+}
+
+async fn resolver_report(Query(input): Query<ProcessIdentity>) -> Response {
+    collect_json(move || {
+        let report = resolver::inspect(input.pid)?;
+        if report.context.process.start_ticks.to_string() != input.start_ticks {
+            bail!("selected process lifetime changed before resolver inspection");
+        }
+        Ok(report)
+    })
+    .await
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct BootSelection {
+    unit: Option<String>,
+}
+
+async fn boot_report(Query(input): Query<BootSelection>) -> Response {
+    collect_json(move || boot::report(input.unit.as_deref())).await
+}
 
 #[derive(Deserialize)]
 struct Selection {
@@ -51,7 +322,7 @@ async fn binary_report(Query(selection): Query<Selection>) -> Response {
 }
 
 async fn memory_report(Query(selection): Query<Selection>) -> Response {
-    collect_json(move || memory::inspect(selection.pid)).await
+    collect_json(move || memory::sample(selection.pid, std::time::Duration::from_millis(200))).await
 }
 
 async fn storage_report() -> Response {
@@ -108,6 +379,28 @@ async fn protect(request: Request, next: Next) -> Response {
 }
 
 pub fn router() -> Router {
+    let (storage_root, storage) = match std::env::current_dir() {
+        Ok(root) => {
+            let explorer =
+                storage::FilesystemExplorer::new(&root).map_err(|error| format!("{error:#}"));
+            (root, explorer)
+        }
+        Err(error) => (
+            PathBuf::new(),
+            Err(format!("current directory unavailable: {error}")),
+        ),
+    };
+    configured_router(Arc::new(AppState {
+        capture: traffic::CaptureManager::new(),
+        tracing: tracing::TraceManager::new(),
+        storage,
+        storage_root,
+        enable_capture: false,
+        enable_tracing: false,
+    }))
+}
+
+fn configured_router(state: Arc<AppState>) -> Router {
     Router::new()
         .route(
             "/",
@@ -172,38 +465,98 @@ pub fn router() -> Router {
         .route("/api/binary", get(binary_report))
         .route("/api/memory", get(memory_report))
         .route("/api/storage", get(storage_report))
+        .route("/api/storage/browse", get(storage_browse))
+        .route("/api/storage/scan", post(storage_scan))
+        .route("/api/storage/process", get(storage_process))
+        .route("/api/resolver", get(resolver_report))
+        .route("/api/boot", get(boot_report))
+        .route("/api/capabilities", get(capabilities))
+        .route("/api/traffic", get(capture_poll))
+        .route("/api/traffic/start", post(capture_start))
+        .route("/api/traffic/stop", post(capture_stop))
+        .route("/api/traffic/pcap", get(capture_pcap))
+        .route("/api/trace", get(trace_poll))
+        .route("/api/trace/start", post(trace_start))
+        .route("/api/trace/stop", post(trace_stop))
         .route(
             "/api/explain",
             get(|| async { Json(serde_json::json!({ "text": FD_EXPLANATION })) }),
         )
         .layer(middleware::from_fn(protect))
+        .with_state(state)
 }
 
-pub fn run(listen: SocketAddr) -> Result<()> {
+pub fn run(options: WebOptions) -> Result<()> {
+    let listen = options.listen;
     if !listen.ip().is_loopback() {
         bail!("web mode binds to loopback only; use an SSH tunnel for remote access")
     }
+    if !options.storage_root.is_dir() {
+        bail!("storage root must name an existing directory; no fallback root is used");
+    }
+    let storage_root = options.storage_root.canonicalize()?;
     if !cfg!(target_os = "linux") {
         eprintln!(
             "Live monitoring requires Linux. This host can serve the educational content; snapshot requests will report an explicit platform error."
         );
     }
+    let state = Arc::new(AppState {
+        capture: traffic::CaptureManager::new(),
+        tracing: tracing::TraceManager::new(),
+        storage: if cfg!(target_os = "linux") {
+            Ok(storage::FilesystemExplorer::new(&storage_root)?)
+        } else {
+            Err("Filesystem browsing requires Linux openat2; no paths were inspected.".into())
+        },
+        storage_root,
+        enable_capture: options.enable_capture,
+        enable_tracing: options.enable_tracing,
+    });
     tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()?
         .block_on(async {
             let listener = tokio::net::TcpListener::bind(listen).await?;
             eprintln!(
-                "LinuxScope: http://{} (read-only, local access; Ctrl-C to stop)",
+                "LinuxScope: http://{} (loopback only; intrusive work requires explicit opt-in and Start; Ctrl-C to stop)",
                 listener.local_addr()?
             );
-            axum::serve(listener, router())
-                .with_graceful_shutdown(async {
-                    if let Err(error) = tokio::signal::ctrl_c().await {
-                        eprintln!("cannot register shutdown signal: {error}");
-                    }
-                })
+            axum::serve(listener, configured_router(Arc::clone(&state)))
+                .with_graceful_shutdown(wait_for_shutdown())
                 .await?;
+            tokio::task::spawn_blocking(move || {
+                let capture = state.capture.poll().and_then(|view| {
+                    if view.is_some() { state.capture.stop().map(|_| ()) } else { Ok(()) }
+                });
+                let tracing = state.tracing.snapshot().and_then(|view| {
+                    if view.is_some() { state.tracing.stop().map(|_| ()) } else { Ok(()) }
+                });
+                capture?;
+                tracing?;
+                Ok::<_, anyhow::Error>(())
+            }).await??;
             Ok(())
         })
+}
+
+async fn wait_for_shutdown() {
+    let mut signals = tokio::task::JoinSet::new();
+    signals.spawn(tokio::signal::ctrl_c());
+    #[cfg(unix)]
+    match tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()) {
+        Ok(mut terminate) => {
+            signals.spawn(async move {
+                terminate.recv().await;
+                Ok(())
+            });
+        }
+        Err(error) => eprintln!("cannot register SIGTERM handler: {error}"),
+    }
+    if let Some(result) = signals.join_next().await {
+        match result {
+            Ok(Ok(())) => {}
+            Ok(Err(error)) => eprintln!("shutdown signal handler failed: {error}"),
+            Err(error) => eprintln!("shutdown signal task failed: {error}"),
+        }
+    }
 }

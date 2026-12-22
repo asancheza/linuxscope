@@ -99,3 +99,13 @@ test("memory/storage fixtures preserve scope, mapping sizes and available versus
   report.mounts[0].mountpoint = "modified";
   assert.equal(demo.storage().mounts[0].mountpoint, "/");
 });
+
+test("resolver and boot examples separate configuration from observed execution", () => {
+  const report = demo.resolver(demo.defaultPid);
+  assert.equal(report.context.process.start_ticks, String(demo.snapshot(demo.defaultPid).selected.process.start_ticks));
+  assert.ok(report.possible_resolution_path[0].includes("NOT an observed timeline"));
+  assert.ok(report.nsswitch.text.includes(report.hosts_policy[0].service));
+  assert.ok(demo.boot(null).stages.some((stage) => stage.stage.includes("GRUB") && stage.availability === "unavailable"));
+  assert.equal(demo.boot("example.service").selected_unit.main_process.pid, demo.defaultPid);
+  assert.throws(() => demo.boot("unknown.service"), /only example.service/);
+});

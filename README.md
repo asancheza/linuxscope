@@ -1,6 +1,6 @@
 # LinuxScope
 
-**Linux internals, made visible.** A Rust CLI, TUI and embedded local web dashboard sharing one read-only collector.
+**Linux internals, made visible.** A Rust CLI, TUI and embedded local web dashboard with read-only collection and explicitly started, bounded capture/tracing.
 
 The goal is stronger *combined investigations* than switching between isolated
 tools: follow a process into threads, memory, descriptors, files and sockets,
@@ -28,15 +28,27 @@ dependencies are required.
 - Explicit CLI launch under installed GDB, stopped at the first instruction.
   This is a terminal debugger adapter, not an integrated browser debugger.
 - Memory Explorer in CLI/web: kernel counters, process RSS/PSS rollup and
-  expandable virtual mappings, without reading memory contents.
+  expandable virtual mappings, per-region RSS/PSS, memory PSI, cgroup-v2
+  limits/events/pressure and sampled minor/major faults, without reading memory contents.
 - Storage Explorer in CLI/web: filesystem capacity/inodes and sampled block
   IOPS, throughput, completed-read/write mean latency and weighted queue estimate.
+  Explicit rooted metadata browsing/scanning, apparent versus allocated bytes,
+  selected-process I/O rates and open-deleted descriptor evidence.
+- Traffic Inspector: bounded native AF_PACKET capture, initial process/socket
+  correlation, expandable packet-local Ethernet/IP/TCP/UDP/DNS/visible HTTP layers
+  and stopped-session PCAP export; no tcpdump dependency or TLS decryption.
+- Timeline / Trace: explicit installed-strace syscall attachment and installed
+  perf-stat counter sessions, selected TIDs, boundaries/raw evidence and limits.
+- Resolver / DNS: selected-process-root NSS, hosts and resolv.conf evidence,
+  kept distinct from actual syscall/packet observations; no DNS queries issued.
+- Boot → services: current-boot kernel/PID1 evidence, explicit firmware/GRUB
+  gaps and optional bounded systemd/journal/service evidence, not a boot recording.
 - Descriptor targets, offsets, octal flags, mount IDs and device/inode identity.
 - TCP/UDP (IPv4/IPv6) and Unix sockets correlated with process descriptors.
 - Resource relationships in the web interface and JSON graph export.
 - Real, bounded `open` / `dup` / `fork` / `unlink` educational experiment.
 
-No eBPF, integrated syscall timeline, historical storage, automatic diagnosis,
+No native Aya/eBPF, full kernel-internals tracing, historical storage, automatic diagnosis,
 fleet monitoring or resource-exhaustion injection yet. This is not a replacement
 for `strace`, `perf`, `lsof` or a production monitoring system.
 
@@ -58,8 +70,20 @@ cargo build --release
 ./target/release/linuxscope binary --pid 1234 --json
 ./target/release/linuxscope debug /bin/echo -- hello
 ./target/release/linuxscope memory --pid 1234 --json
+./target/release/linuxscope memory --pid 1234 --interval-ms 500 --json
 ./target/release/linuxscope disk --interval-ms 500
+./target/release/linuxscope files --root /path/to/your/data .
+./target/release/linuxscope files --root /path/to/your/data logs --scan
+./target/release/linuxscope io 1234 --interval-ms 500
+./target/release/linuxscope capture 1234 --duration-ms 5000 --pcap capture.pcap
+./target/release/linuxscope capture 1234 --namespace-endpoint-ip 127.0.0.53 --endpoint-port 53 --endpoint-protocol udp
+./target/release/linuxscope trace 1234 --backend strace --tids 1234,1235 --duration-ms 2000
+./target/release/linuxscope trace 1234 --backend perf-stat --duration-ms 2000
+./target/release/linuxscope resolver 1234
+./target/release/linuxscope boot
+./target/release/linuxscope boot --unit example.service
 ./target/release/linuxscope web --listen 127.0.0.1:8080
+./target/release/linuxscope web --storage-root /path/to/your/data --enable-capture --enable-tracing
 ./target/release/linuxscope explain fd
 ./target/release/linuxscope lab list
 ./target/release/linuxscope lab run fd-relations --hold 120
@@ -100,7 +124,12 @@ credentials or local process data are included. The source of truth remains `web
 do not manually maintain a second copy of the interface.
 
 Navigation: `1`-`9` switch sections (`8` opens Threads & CPU, `9` Binary & ELF);
-`M` opens Memory and `D` Storage. `/` filters processes, arrows move between
+`M` opens Memory, `D` Storage, `N` Traffic and `T` Timeline / Trace.
+`B` opens Boot → services and `L` Resolver / DNS.
+Navigation groups process context, resources and explicit instrumentation;
+learning/labs remain secondary. The selected PID and start ticks stay visible
+across investigative views; a changed lifetime requires explicit reselection.
+`/` filters processes, arrows move between
 process rows, Enter inspects, `R` refreshes and Ctrl/Cmd-K opens navigation search.
 The UI theme toggle is session-local and does not store browser preferences.
 
@@ -183,11 +212,19 @@ JSON encodes device/inode/mount identities and FD offsets as decimal strings
 Anonymous inode targets are kept separate per FD in the graph: different anonymous
 kernel objects can expose the same device/inode pair.
 
-The web server is read-only and loopback-only, rejects foreign Host/Origin and
+The web server is loopback-only, rejects foreign Host/Origin and
 cross-site browser requests, and has no authentication or TLS. It is intended for
 a trusted single-user workstation/VM, not a multi-user hosted service. Local
 software/users can still access it. It exposes process names, paths and endpoints;
 handle JSON exports accordingly. Labs are CLI-only and never callable over HTTP.
+Ordinary page loads/GETs never start capture, attachment or recursive scans.
+Capture/tracing require separate startup opt-ins and explicit JSON POST Start;
+Stop freezes that session, and ordinary dashboard refresh never replaces it.
+Use **Update session** to observe progress. Server shutdown stops/reaps its owned
+workers/tracers. Selecting another process does not retarget an existing session.
+Filesystem scans also require explicit JSON POST; browse paths are relative to the
+configured root (default working directory). No arbitrary executable/flags or
+absolute filesystem paths are accepted through investigation APIs.
 Reading every visible process's FD directory costs work; refresh rates are fixed
 and this MVP is not designed for very large hosts.
 
@@ -214,23 +251,112 @@ sampling, but observations across files are not atomic.
 
 ### Memory and storage scope
 
-`memory --pid PID` reads kernel meminfo, process status, smaps_rollup and maps.
+`memory --pid PID` reads kernel meminfo, process status, smaps_rollup, maps,
+bounded smaps regions, PSI and cgroup-v2 accounting where readable.
 Unavailable rollup/maps appear as null with warnings; a missing PSS is never
 replaced by RSS. Addresses and byte counts use exact JSON strings. The browser
 shows up to 1,000 expandable mappings; CLI JSON includes the collected map list
 (an explicit 8 MiB maps input limit). Rollup RSS/PSS is process-wide, not
-per-mapping residency. Cgroup limits, allocation call stacks and page-fault rates
-remain planned.
+per-mapping residency; separate smaps region values supply RSS/PSS where available.
+Region parsing defaults to 1,024 regions/8 MiB and reports partial results.
+Cgroup values describe the resolved target cgroup, not the host or every ancestor;
+literal `max` means unlimited at that level. Unavailable fields stay null with
+warnings. Fault rates use two identity-guarded samples (50–2000ms). Allocation
+call stacks and historical comparisons are not implemented.
 
 `disk` reads the collector's mountinfo and samples diskstats, with statvfs
 capacity only for known local filesystem types. Virtual, network, FUSE, autofs
 and unknown filesystem types keep null capacity with an explicit note, avoiding
 intentional remote/automount queries; local filesystem calls can still block.
-Available space is distinct from free space. There is no recursive du scan,
-directory/file browser or per-process I/O attribution yet. Mounts, partitions and
+Available space is distinct from free space. Mounts, partitions and
 stacked devices may overlap, so rows are never summed as a unique total.
 IOPS/throughput and mean read/write latency come from interval deltas. Missing
 or reset counters are unknown; idle devices have zero IOPS but unknown latency.
+
+`files --root ROOT RELATIVE_PATH` lists at most 500 entries. `--scan` explicitly
+walks metadata with default limits of 10,000 entries, depth 8 and 250ms
+(web: 5,000/8/250ms). Limits are cooperative: one filesystem syscall may block.
+The pinned root disallows `..`, symlink traversal and mount crossings; Linux
+requires openat2 (kernel 5.6+) and fails closed if unavailable. No file contents
+are read. Only the trusted startup root is canonicalized (and displayed);
+requested relative paths are never canonicalized or followed through symlinks.
+Partial totals are lower bounds; apparent bytes and `st_blocks * 512`
+allocated bytes are different. Hard links are deduplicated by device/inode, but
+reflinks, compression and snapshots prevent claims of exclusive physical usage.
+`io PID` samples procfs I/O and reuses only that PID's descriptors for open-deleted
+evidence; it does not scan all processes or invent reclaimable-byte sums.
+
+### Explicit traffic and tracing
+
+`capture PID` requires Linux AF_PACKET and **CAP_NET_RAW** in the same network
+namespace. A socket may be selected with `--socket-inode DECIMAL_INODE`; otherwise
+initial TCP/UDP tuples/listener ports define the default scope. New unrelated sockets are
+excluded; shared/inherited endpoints and SO_REUSEPORT cannot establish exclusive
+ownership. Kernel drop counters describe the broader packet socket before the
+userspace correlation filter. Loopback can duplicate observations. Timestamps
+are userspace receipt times; packet-local HTTP/DNS decoding is best effort,
+with DNS decoding on port 53 only, without stream reassembly or TLS decryption.
+Nonstandard/encrypted DNS can remain undecoded packet bytes. Capture defaults bound duration,
+packet count, bytes, snap length and previews; web caps retained packets at 500
+and PCAP at 2 MiB. PCAP export requires a stopped session, refuses overwriting
+existing files in CLI and uses owner-only file permissions on Unix.
+
+To include new DNS/client sockets created after Start, explicitly choose
+**Namespace endpoint — ANY process** in web or use `--namespace-endpoint-ip`,
+`--endpoint-port` and `--endpoint-protocol tcp|udp|both` in CLI. This scope
+matches either direction for a literal non-unspecified IP/port in the current
+network namespace. It may include **ANY process** using that endpoint.
+The selected PID supplies namespace/lifetime context only, **not DNS or packet
+ownership**. Reports mark `namespace_endpoint` and leave socket/inode matches
+empty; this mode is mutually exclusive with `--socket-inode`, never automatic.
+
+`trace PID` uses **installed strace** or **installed perf**; neither is bundled in
+the default image. Kernel ptrace restrictions, target ownership, seccomp and
+`perf_event_paranoid` can deny access. Failures are explicit; no automatic
+installation, sudo, arbitrary command execution or fallback occurs. Empty TIDs
+select initially observed threads, not future children/threads. Syscall wall
+duration is not CPU time, and syscall boundaries are not complete kernel
+internals or allocation stacks. perf counters are not a syscall timeline.
+Native Aya/eBPF instrumentation is not implemented. Start options carry the
+selected PID lifetime, checked inside the backend before capture/attachment.
+Capture/trace CLI durations are 100–30000ms; Ctrl-C stops the owned session.
+strace Start precedes asynchronous attach confirmation; use Update session to
+check attached/selected thread counts before producing activity.
+
+Traces, decoded arguments, payload previews and PCAP can contain sensitive data.
+They remain in process memory until explicitly exported. Do not run the web
+server as root to bypass restrictions; use a deliberately permissioned
+workstation/VM and existing capability policy.
+
+### Boot, naming policy and the cross-layer path
+
+The UI links **Boot / service → process → resolver policy → syscalls →
+FD/socket → packets**. These are related evidence surfaces, not a reconstructed
+atomic causal trace. Process/socket context has direct **Traffic / packets**
+actions; selecting a socket only fills its inode and never starts capture.
+
+`resolver PID` reads only fixed `/etc/nsswitch.conf`, `/etc/hosts` and
+`/etc/resolv.conf` paths within the selected process's guarded root. Linux
+openat2 contains ordinary symlinks inside that root; magic links are rejected.
+Sources are limited to 64 KiB with bounded parsed entries/tokens. Missing,
+oversized or denied files remain null with warnings. Raw sources may contain
+sensitive names/addresses. There is **no DNS query, cache flush or dynamic
+NSS/getaddrinfo trace**. glibc NSS, musl, Go/custom resolvers, application caches,
+hosts files, resolved and encrypted DoH/DoT are not interchangeable. A DNS wire
+packet does not prove which library call occurred, and not every lookup emits
+DNS. Inspect actual syscall evidence, then socket endpoints and packet layers,
+without inventing a missing link.
+
+`boot [--unit NAME.service]` maps current kernel boot ID/time/uptime/cmdline and
+namespace-visible PID1 to available bounded systemd/journal evidence. The UI
+loads it explicitly, not on every dashboard refresh. Optional service inspection
+can link a verified MainPID/lifetime into the process explorer; it never
+starts/stops/restarts units. Firmware, GRUB execution and early initramfs history
+are generally not recoverable from a running process, and unavailable stages
+stay unavailable. A container's PID1 is not necessarily host init; kernel boot
+counters can belong to the VM host. Failed/denied/absent tools and truncated or
+timed-out outputs stay explicit. This is not bootloader instrumentation or a
+recording from power-on.
 
 ### ELF to a stopped process
 
@@ -276,7 +402,7 @@ a program or accepts an arbitrary file path**.
 ### Complementary tools
 
 LinuxScope should connect evidence, not reimplement every mature specialist.
-Apart from the GDB launcher above, these are researched integration candidates,
+Apart from the GDB launcher and bounded strace/perf-stat adapters, these are researched integration candidates,
 **not installed or active LinuxScope backends**:
 
 | Tool | Complementary role | Important boundary |
@@ -303,6 +429,22 @@ node --test tests/pages.test.mjs
 Linux tests include actual duplicate/unlinked file and listening-socket collection.
 macOS tests cover parsing, graph semantics and the portable part of the FD lab.
 Browser fixtures and the project-Pages asset layout have dependency-free Node tests.
+Optional Chromium interaction checks use an externally installed Playwright:
+`PLAYWRIGHT_MODULE=/absolute/path/to/playwright/index.mjs node --test tests/browser.test.mjs`.
+These verify frontend behavior with explicit fixtures, not native collector correctness.
+
+An optional Docker stage checks real CLI/HTTP integration using only its own
+temporary tree, loopback HTTP target, packet socket and tracer. It has no host
+mounts/namespaces and runs with networking isolated:
+
+```sh
+docker build --target integration-check -t linuxscope:integration-check .
+docker run --rm --network none --cap-add NET_RAW --cap-add SYS_PTRACE \
+  --security-opt seccomp=unconfined linuxscope:integration-check
+```
+
+The extra tools/capabilities apply only to this owned-target test stage, not the
+default runtime image or a recommendation to elevate the web server.
 
 ## Layout
 
@@ -327,19 +469,13 @@ investigation rather than turning the product into a lab platform.
 The following are planned, **not implemented in v0.1**:
 
 - Scheduler/run-queue latency, CPU topology/NUMA, cgroup quotas/throttling and
-  CPU/memory/I/O PSI, beyond the implemented CPU/thread counters.
-- Memory cgroup limits/pressure, per-region residency, allocation stacks,
-  page-fault rates and temporal comparisons, beyond the implemented maps/rollup.
-- Per-process storage I/O attribution, bounded explicit directory-size analysis
-  and filesystem/device graph relationships, beyond the implemented capacity/I/O.
+  CPU/I/O PSI, beyond implemented CPU/thread counters and memory PSI.
+- Allocation stacks and temporal memory comparisons.
+- Per-file storage I/O attribution and filesystem/device graph relationships.
 - Interface throughput/errors/drops and TCP retransmission/queue evidence.
-- Traffic Inspector: select a process/connection, explicitly start and stop a
-  bounded capture, then inspect a frozen packet timeline with expandable
-  Ethernet/IP/TCP/UDP and visible DNS/HTTP fields. Include capture duration/size
-  limits, drop/truncation indicators and PCAP export.
 - ELF symbol browsing, disassembly, DWARF and runtime mapping correlation, beyond
   the implemented static headers/segments/sections and symbol-table counts.
-- Both native Aya eBPF instrumentation and optional strace/perf/bpftrace adapters.
+- Native Aya eBPF instrumentation, profiling beyond perf-stat, and bpftrace adapters.
 - Evidence-backed diagnostic hypotheses and next investigation steps.
 - User-to-kernel evidence navigation: PID/TID to syscall, VFS/socket and traced
   kernel events, preserving namespaces, lifetimes and attribution uncertainty.
@@ -348,13 +484,9 @@ Instrumented tracing will need explicit permission and kernel capability checks;
 it must not silently auto-elevate, execute through a shell, or claim unsupported
 kernel features. Basic collection should remain useful without those backends.
 
-Traffic capture is planned, not currently available. `tcpdump` has no native PID
-filter: process attribution requires socket/flow correlation, with namespace
-and process-lifetime caveats, or explicitly permissioned eBPF instrumentation.
-Encrypted TLS application payloads must remain identified as encrypted, not
-presented as decoded HTTP. Capture privileges belong in an explicit helper, not
-an elevated web server; payload capture should be opt-in because it may contain
-sensitive data.
+Native capture currently uses socket/flow correlation, not a PID packet filter.
+Namespace/lifetime/ownership limitations remain explicit. Encrypted TLS payloads
+are not presented as decoded HTTP.
 
 ## License
 

@@ -6,6 +6,8 @@ pub(super) fn line(line: &str, report: &mut TraceReport) {
         return;
     }
     let fields: Vec<_> = line.split('\t').collect();
+    let event = fields.get(2).map_or("", |field| field.trim());
+    let base_event = event.split_once(':').map_or(event, |(base, _)| base);
     if fields.len() < 3
         || ![
             "task-clock",
@@ -15,7 +17,7 @@ pub(super) fn line(line: &str, report: &mut TraceReport) {
             "cycles",
             "instructions",
         ]
-        .contains(&fields[2].trim())
+        .contains(&base_event)
     {
         if !line.trim().is_empty() {
             report.diagnostic(line.into());
@@ -37,7 +39,7 @@ pub(super) fn line(line: &str, report: &mut TraceReport) {
         .and_then(|s| s.trim().parse::<f64>().ok())
         .filter(|n| n.is_finite() && (0.0..=100.0).contains(n));
     report.counters.push(PerfCounter {
-        event: fields[2].trim().into(),
+        event: event.into(),
         value,
         unit: fields[1].trim().into(),
         availability: availability.into(),

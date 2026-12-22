@@ -6,6 +6,57 @@ use linuxscope::web::router;
 use tower::ServiceExt;
 
 #[test]
+fn investigations_are_explicit_opt_in_json_posts_and_keep_origin_protection() {
+    tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap().block_on(async {
+        let app = router();
+        for path in ["/api/traffic", "/api/trace"] {
+            let response = app.clone().oneshot(Request::builder().uri(path)
+                .header("host", "127.0.0.1:8080").body(Body::empty()).unwrap()).await.unwrap();
+            assert_eq!(response.status(), StatusCode::OK);
+            assert_eq!(&to_bytes(response.into_body(), 1000).await.unwrap()[..], b"null");
+        }
+        let start = serde_json::json!({"pid": 1, "start_ticks": "1", "socket_inode": null, "duration_ms": 100});
+        let trace = serde_json::json!({"pid": 1, "start_ticks": "1", "tids": [], "backend": "strace", "duration_ms": 100});
+        for (path, body) in [("/api/traffic/start", start), ("/api/trace/start", trace)] {
+            let response = app.clone().oneshot(Request::builder().uri(path).header("host", "127.0.0.1:8080")
+                .body(Body::empty()).unwrap()).await.unwrap();
+            assert_eq!(response.status(), StatusCode::METHOD_NOT_ALLOWED);
+            let response = app.clone().oneshot(Request::builder().method("POST").uri(path)
+                .header("host", "127.0.0.1:8080").header("content-type", "application/json")
+                .body(Body::from(body.to_string())).unwrap()).await.unwrap();
+            assert_eq!(response.status(), StatusCode::FORBIDDEN);
+            let data: serde_json::Value = serde_json::from_slice(&to_bytes(response.into_body(), 1000).await.unwrap()).unwrap();
+            assert!(data["error"].as_str().unwrap().contains("disabled"));
+        }
+        for path in ["/api/traffic/stop", "/api/trace/stop", "/api/storage/scan"] {
+            let response = app.clone().oneshot(Request::builder().method("POST").uri(path)
+                .header("host", "127.0.0.1:8080").header("content-type", "text/plain")
+                .body(Body::from("{}")).unwrap()).await.unwrap();
+            assert_eq!(response.status(), StatusCode::UNSUPPORTED_MEDIA_TYPE);
+            let response = app.clone().oneshot(Request::builder().method("POST").uri(path)
+                .header("host", "127.0.0.1:8080").header("origin", "https://foreign.example")
+                .header("content-type", "application/json").body(Body::from("{}")).unwrap()).await.unwrap();
+            assert_eq!(response.status(), StatusCode::FORBIDDEN);
+        }
+        for path in ["/api/storage/browse?path=..", "/api/storage/browse?path=%2Fetc"] {
+            let response = app.clone().oneshot(Request::builder().uri(path)
+                .header("host", "127.0.0.1:8080").body(Body::empty()).unwrap()).await.unwrap();
+            assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
+        }
+        let response = app.clone().oneshot(Request::builder().method("GET").uri("/api/storage/scan")
+            .header("host", "127.0.0.1:8080").body(Body::empty()).unwrap()).await.unwrap();
+        assert_eq!(response.status(), StatusCode::METHOD_NOT_ALLOWED);
+        let response = app.clone().oneshot(Request::builder().uri("/api/traffic/pcap")
+            .header("host", "127.0.0.1:8080").body(Body::empty()).unwrap()).await.unwrap();
+        assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
+        let response = app.oneshot(Request::builder().method("POST").uri("/api/trace/start")
+            .header("host", "127.0.0.1:8080").header("content-type", "application/json")
+            .body(Body::from(r#"{"pid":1,"start_ticks":"1","tids":[],"backend":"strace","duration_ms":100,"command":"sh"}"#)).unwrap()).await.unwrap();
+        assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    });
+}
+
+#[test]
 fn serves_embedded_assets_and_rejects_foreign_browser_access() {
     tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -105,6 +156,7 @@ fn api_reports_platform_or_live_state_without_success_shaped_errors() {
                 assert!(data["error"].as_str().unwrap().contains("requires Linux"));
                 assert!(data.get("processes").is_none());
             }
+
             let response = router()
                 .oneshot(
                     Request::builder()
