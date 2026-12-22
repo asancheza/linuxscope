@@ -15,6 +15,17 @@ pub fn snapshot(pid: Option<u32>) -> Result<Snapshot> {
     collect(Path::new("/proc"), pid, page_size()?)
 }
 
+pub fn process(pid: u32) -> Result<Process> {
+    if !cfg!(target_os = "linux") {
+        bail!("process inspection requires Linux /proc");
+    }
+    parse_stat(
+        pid,
+        &read(Path::new("/proc").join(pid.to_string()).join("stat"))?,
+        page_size()?,
+    )
+}
+
 fn page_size() -> Result<u64> {
     #[cfg(unix)]
     {

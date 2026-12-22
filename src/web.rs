@@ -1,4 +1,4 @@
-use crate::{FD_EXPLANATION, collector, model::Snapshot};
+use crate::{FD_EXPLANATION, binary, collector, cpu, memory, storage};
 use anyhow::{Result, bail};
 use axum::{
     Json, Router,
@@ -17,8 +17,14 @@ struct Selection {
 }
 
 async fn snapshot(Query(selection): Query<Selection>) -> Response {
-    match tokio::task::spawn_blocking(move || collector::snapshot(selection.pid)).await {
-        Ok(Ok(snapshot)) => Json::<Snapshot>(snapshot).into_response(),
+    collect_json(move || collector::snapshot(selection.pid)).await
+}
+
+async fn collect_json<T: serde::Serialize + Send + 'static>(
+    collect: impl FnOnce() -> Result<T> + Send + 'static,
+) -> Response {
+    match tokio::task::spawn_blocking(collect).await {
+        Ok(Ok(value)) => Json(value).into_response(),
         Ok(Err(error)) => (
             StatusCode::UNPROCESSABLE_ENTITY,
             Json(serde_json::json!({ "error": format!("{error:#}") })),
@@ -30,6 +36,26 @@ async fn snapshot(Query(selection): Query<Selection>) -> Response {
         )
             .into_response(),
     }
+}
+
+async fn cpu_report(Query(selection): Query<Selection>) -> Response {
+    collect_json(move || cpu::sample(selection.pid, std::time::Duration::from_millis(200))).await
+}
+
+async fn binary_report(Query(selection): Query<Selection>) -> Response {
+    let Some(pid) = selection.pid else {
+        return (StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "error": "Select a PID; HTTP does not accept arbitrary binary paths or execution commands" }))).into_response();
+    };
+    collect_json(move || binary::inspect_pid(pid)).await
+}
+
+async fn memory_report(Query(selection): Query<Selection>) -> Response {
+    collect_json(move || memory::inspect(selection.pid)).await
+}
+
+async fn storage_report() -> Response {
+    collect_json(|| storage::inspect(std::time::Duration::from_millis(200))).await
 }
 
 async fn protect(request: Request, next: Next) -> Response {
@@ -142,6 +168,10 @@ pub fn router() -> Router {
             }),
         )
         .route("/api/snapshot", get(snapshot))
+        .route("/api/cpu", get(cpu_report))
+        .route("/api/binary", get(binary_report))
+        .route("/api/memory", get(memory_report))
+        .route("/api/storage", get(storage_report))
         .route(
             "/api/explain",
             get(|| async { Json(serde_json::json!({ "text": FD_EXPLANATION })) }),

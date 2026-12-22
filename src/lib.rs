@@ -1,6 +1,11 @@
+pub mod binary;
 pub mod collector;
+pub mod cpu;
+pub mod debugger;
 pub mod lab;
+pub mod memory;
 pub mod model;
+pub mod storage;
 pub mod tui;
 pub mod web;
 

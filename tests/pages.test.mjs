@@ -47,3 +47,55 @@ test("Pages separates the project homepage from the explicit demo without changi
   assert.equal(png.subarray(1, 4).toString(), "PNG");
   await access(new URL("dist/.nojekyll", root));
 });
+
+test("CPU demo keeps process identity and thread inventory consistent without mutating fixtures", () => {
+  for (const process of demo.snapshot(null).processes) {
+    const report = demo.cpu(process.pid);
+    assert.equal(report.threads.length, process.threads);
+    assert.equal(report.process_start_ticks, String(process.start_ticks));
+    for (const thread of report.threads) {
+      assert.ok(thread.last_cpu < report.logical_cpus);
+      assert.ok(thread.cpu_percent >= 0);
+    }
+    for (const cpu of report.cpus) {
+      assert.ok(Math.abs(cpu.busy_percent + cpu.idle_percent + cpu.iowait_percent + cpu.steal_percent - 100) < 0.000001);
+    }
+  }
+  const first = demo.cpu(demo.defaultPid);
+  first.threads[0].name = "modified";
+  assert.notEqual(demo.cpu(demo.defaultPid).threads[0].name, "modified");
+  assert.equal(demo.cpu(null).threads, null);
+  assert.throws(() => demo.cpu(999999), /not in the demo dataset/);
+});
+
+test("ELF demo binds to the selected process and distinguishes file and memory sizes", () => {
+  const report = demo.binary(demo.defaultPid);
+  assert.equal(report.process_start_ticks, String(demo.snapshot(demo.defaultPid).selected.process.start_ticks));
+  assert.ok(report.segments.some((segment) => BigInt(segment.memory_bytes) > BigInt(segment.file_bytes)));
+  assert.ok(report.segments.some((segment) => segment.permissions.includes("X")
+    && BigInt(report.entry) >= BigInt(segment.virtual_address)
+    && BigInt(report.entry) < BigInt(segment.virtual_address) + BigInt(segment.memory_bytes)));
+  report.sections[0].name = "modified";
+  assert.notEqual(demo.binary(demo.defaultPid).sections[0].name, "modified");
+  assert.throws(() => demo.binary(999999), /not in the demo dataset/);
+});
+
+test("memory/storage fixtures preserve scope, mapping sizes and available versus free space", () => {
+  for (const process of demo.snapshot(null).processes) {
+    const report = demo.memory(process.pid);
+    assert.equal(report.process_bytes.VmRSS, String(process.rss_bytes));
+    assert.ok(BigInt(report.rollup_bytes.Pss) <= BigInt(report.rollup_bytes.Rss));
+    for (const mapping of report.mappings) {
+      assert.equal(BigInt(mapping.end) - BigInt(mapping.start), BigInt(mapping.size_bytes));
+    }
+  }
+  assert.equal(demo.memory(null).mappings, null);
+  assert.throws(() => demo.memory(999999), /not in the demo dataset/);
+  const report = demo.storage();
+  for (const mount of report.mounts) {
+    assert.ok(BigInt(mount.available_bytes) <= BigInt(mount.free_bytes));
+    assert.ok(BigInt(mount.free_bytes) <= BigInt(mount.total_bytes));
+  }
+  report.mounts[0].mountpoint = "modified";
+  assert.equal(demo.storage().mounts[0].mountpoint, "/");
+});

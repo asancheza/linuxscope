@@ -12,6 +12,16 @@ const views = {
   sockets: ["Sockets", "Network, through a process", "Match process descriptors with TCP, UDP and Unix socket entries."],
   learn: ["Linux internals", "The operating system, made visible", "Build the mental model behind the commands you already use."],
   lab: ["FD playground", "Small operations. Shared state.", "Explore open, dup, fork and unlink in a controlled browser simulation."],
+  threads: ["Threads & CPU", "Working, waiting, or competing?", "Inspect logical CPU activity and follow individual threads through the scheduler."],
+  binary: ["Binary & ELF", "From ELF to execution", "Inspect loader segments, sections and declared dependencies. Start a real debugger from your terminal."],
+  memory: ["Memory Explorer", "Where does the memory go?", "Separate virtual address space, resident pages and shared memory. Expand the mappings."],
+  disk: ["Storage Explorer", "Space, inodes, or I/O?", "Inspect filesystems and sampled block-device activity without recursively scanning your disk."],
+};
+const resourcePanels = {
+  threads: { endpoint: "cpu", render: renderCpu, error: "cpu-error" },
+  binary: { endpoint: "binary", render: renderBinary, error: "binary-error", needsPid: true },
+  memory: { endpoint: "memory", render: renderMemory, error: "memory-error" },
+  disk: { endpoint: "storage", render: renderStorage, error: "storage-error", systemOnly: true },
 };
 const state = {
   view: "overview", pid: demo ? window.LinuxScopeDemo.defaultPid : null,
@@ -53,12 +63,14 @@ function cell(row, value, className) {
 }
 
 function badge(value) {
-  const labels = { R: "Running", S: "Sleeping", D: "I/O wait", Z: "Zombie", T: "Stopped", I: "Idle", t: "Tracing stop", X: "Dead" };
+  const labels = { R: "Running / runnable", S: "Sleeping", D: "Uninterruptible", Z: "Zombie", T: "Stopped", I: "Idle", t: "Tracing stop", X: "Dead" };
   return el("span", `state-badge${["D", "Z", "T", "t"].includes(value) ? " attention" : value === "R" ? "" : " neutral"}`, labels[value] ?? value);
 }
 
 function setView(view) {
   if (!Object.hasOwn(views, view)) return;
+  const previousView = state.view;
+  if (previousView !== view) state.version++;
   state.view = view;
   all(".nav-item").forEach((button) => {
     const active = button.dataset.view === view;
@@ -73,19 +85,29 @@ function setView(view) {
   const educational = view === "learn" || view === "lab";
   text("eyebrow", educational ? "UNDERSTAND LINUX" : "LINUX WORKSPACE");
   $("stats").hidden = educational;
-  $("context-toolbar").hidden = !["descriptors", "graph", "sockets"].includes(view);
+  $("context-toolbar").hidden = !["descriptors", "graph", "sockets", "threads", "binary", "memory"].includes(view);
+  text("context-note", view === "threads" ? "Logical CPUs are not necessarily physical cores"
+    : view === "binary" ? "Static inspection, not a running debugger"
+    : view === "memory" ? "Virtual mappings; RSS/PSS rollup is process-wide"
+    : "Observed targets; OFD sharing is unknown");
   $("process-view").hidden = !["overview", "processes"].includes(view);
   $("descriptor-view").hidden = view !== "descriptors";
   $("graph-view").hidden = view !== "graph";
   $("socket-view").hidden = view !== "sockets";
   $("learn-view").hidden = view !== "learn";
   $("lab-view").hidden = view !== "lab";
+  $("threads-view").hidden = view !== "threads";
+  $("binary-view").hidden = view !== "binary";
+  $("memory-view").hidden = view !== "memory";
+  $("disk-view").hidden = view !== "disk";
   $("overview-insight").hidden = view !== "overview";
   $("warnings-panel").hidden = educational;
   $("refresh").hidden = educational;
   $("open-graph").hidden = educational || view === "graph";
   document.body.classList.remove("menu-open");
   $("menu-toggle").setAttribute("aria-expanded", "false");
+  resourcePanels[view]?.render(null);
+  if ((resourcePanels[view] || resourcePanels[previousView]) && state.snapshot) refresh();
 }
 
 function selectProcess(pid) {
@@ -95,6 +117,10 @@ function selectProcess(pid) {
   $("inspector-empty").hidden = false;
   renderProcesses();
   renderDetails(null);
+  renderCpu(null);
+  renderBinary(null);
+  renderMemory(null);
+  renderStorage(null);
   refresh();
 }
 
@@ -226,6 +252,180 @@ function renderDetails(detail) {
   $("resource-graph").append(header, branches);
 }
 
+function renderCpu(report) {
+  const metric = (value) => value == null ? "N/A" : value.toFixed(1);
+  $("cpu-rows").replaceChildren();
+  $("thread-rows").replaceChildren();
+  $("cpu-grid").replaceChildren();
+  text("cpu-count", report?.logical_cpus ?? 0);
+  text("thread-count", report?.threads?.length ?? 0);
+  text("cpu-summary", report
+    ? `${report.logical_cpus} logical CPUs · ${report.interval_ms.toFixed(0)}ms interval · ${metric(report.context_switches_per_second)} system context switches/s${demo ? " · Fixed illustrative sample" : ` · Sampled ${new Date(report.captured_unix_ms).toLocaleTimeString()}`}`
+    : "No CPU interval available yet.");
+  $("threads-empty").hidden = report?.threads != null && report.threads.length > 0;
+  if (!report) return;
+  for (const cpu of report.cpus) {
+    const row = el("tr");
+    [cpu.name, cpu.busy_percent, cpu.user_percent, cpu.system_percent, cpu.idle_percent, cpu.iowait_percent, cpu.steal_percent]
+      .forEach((value, i) => cell(row, i ? metric(value) : value, "mono"));
+    $("cpu-rows").append(row);
+    if (cpu.name === "cpu") continue;
+    const tile = el("div", "cpu-tile");
+    tile.append(el("strong", "", cpu.name), el("span", "", `${metric(cpu.busy_percent)}${cpu.busy_percent == null ? "" : "%"}`));
+    const progress = el("progress");
+    progress.max = 100;
+    progress.value = cpu.busy_percent ?? 0;
+    progress.hidden = cpu.busy_percent == null;
+    progress.setAttribute("aria-label", `${cpu.name} busy percentage`);
+    tile.append(progress);
+    $("cpu-grid").append(tile);
+  }
+  for (const thread of report.threads ?? []) {
+    const row = el("tr");
+    const name = el("div", "process-name");
+    const label = el("div");
+    label.append(el("strong", "", thread.name), el("small", "", `TID ${thread.tid}`));
+    name.append(label);
+    cell(row, "").append(name);
+    cell(row, "").append(badge(thread.state));
+    [metric(thread.cpu_percent), thread.last_cpu, thread.allowed_cpus ?? "Unknown",
+      metric(thread.voluntary_switches_per_second), metric(thread.involuntary_switches_per_second),
+      thread.wait_channel ?? "Unknown / not exposed"].forEach((value) => cell(row, value, "mono"));
+    $("thread-rows").append(row);
+  }
+  if (report.pid != null && !report.threads?.length) {
+    $("threads-empty").querySelector("h3").textContent = "No readable threads in this sample";
+    $("threads-empty").querySelector("p").textContent = "The process may have exited or access may be restricted. Check collection notes.";
+  } else {
+    $("threads-empty").querySelector("h3").textContent = "Select a process";
+    $("threads-empty").querySelector("p").textContent = "System CPU activity is shown independently. Select a process above for its threads.";
+  }
+}
+
+async function refreshResource(pid, version) {
+  const view = state.view;
+  const panel = resourcePanels[view];
+  $(panel.error).hidden = true;
+  if (panel.needsPid && pid == null) { panel.render(null); return; }
+  const target = panel.systemOnly ? null : pid;
+  try {
+    let report;
+    if (demo) report = window.LinuxScopeDemo[panel.endpoint](target);
+    else {
+      const response = await fetch(`./api/${panel.endpoint}${target == null ? "" : `?pid=${target}`}`, { cache: "no-store" });
+      report = await response.json();
+      if (!response.ok) throw new Error(report.error ?? `HTTP ${response.status}`);
+    }
+    if (version !== state.version || state.view !== view) return;
+    const process = state.snapshot?.selected?.process ?? state.snapshot?.processes.find((p) => p.pid === pid);
+    if (target != null && report.process_start_ticks !== String(process?.start_ticks)) {
+      throw new Error("Process identity changed between observations; select it again.");
+    }
+    panel.render(report);
+    const warnings = [...state.snapshot.warnings, ...(state.snapshot.selected?.warnings ?? []), ...(report.warnings ?? [])];
+    text("warning-count", warnings.length);
+    text("warnings", warnings.join("\n") || "No collection warnings. Observations are not atomic.");
+  } catch (error) {
+    if (version !== state.version || state.view !== view) return;
+    panel.render(null);
+    $(panel.error).hidden = false;
+    text(panel.error, `Collection unavailable. ${error.message}`);
+  }
+}
+
+function renderBinary(report) {
+  $("binary-content").hidden = !report;
+  $("binary-empty").hidden = Boolean(report);
+  $("binary-meta").replaceChildren();
+  $("segment-rows").replaceChildren();
+  $("section-rows").replaceChildren();
+  if (!report) return;
+  for (const [label, value] of [
+    ["Path", report.path], ["Format", `${report.class} · ${report.byte_order}`],
+    ["Architecture", report.architecture], ["Type", report.elf_type], ["ELF entry", report.entry],
+    ["Interpreter", report.interpreter ?? "None declared"], ["File bytes", report.file_bytes],
+    ["DT_NEEDED", report.needed_libraries.join(", ") || "None declared"],
+    ["Symbol entries", `${report.static_symbol_entries} static / ${report.dynamic_symbol_entries} dynamic`],
+  ]) $("binary-meta").append(el("dt", "", label), el("dd", "", value));
+  for (const segment of report.segments) {
+    const row = el("tr");
+    [segment.kind, segment.permissions, segment.offset, segment.virtual_address, segment.file_bytes, segment.memory_bytes]
+      .forEach((value) => cell(row, value, "mono"));
+    $("segment-rows").append(row);
+  }
+  for (const section of report.sections) {
+    const row = el("tr");
+    [section.name, section.address, section.offset, section.size_bytes].forEach((value) => cell(row, value, "mono"));
+    $("section-rows").append(row);
+  }
+  text("binary-note", report.note);
+}
+
+function renderMemory(report) {
+  const populate = (id, values) => {
+    $(id).replaceChildren();
+    if (values == null) { $(id).append(el("p", "subtle", "Unavailable / no process selected")); return; }
+    for (const [key, value] of Object.entries(values)) {
+      $(id).append(el("dt", "", key), el("dd", "mono", `${BigInt(value).toLocaleString("en-US")} B`));
+    }
+  };
+  populate("memory-host", report?.host_bytes);
+  populate("memory-status", report?.process_bytes);
+  populate("memory-rollup", report?.rollup_bytes);
+  const opened = new Set(all(".mapping[open]").map((node) => node.dataset.identity));
+  $("mapping-list").replaceChildren();
+  text("mapping-count", report?.mappings?.length ?? 0);
+  text("memory-scope", report?.note ?? "");
+  const mappings = report?.mappings;
+  text("mapping-note", mappings == null ? "Mappings unavailable / no process selected; check collection notes."
+    : `${mappings.length} mappings. Showing up to 1,000 here; CLI JSON includes all collected mappings. Sizes are virtual, not per-mapping RSS.`);
+  for (const mapping of (mappings ?? []).slice(0, 1000)) {
+    const detail = el("details", "mapping");
+    detail.dataset.identity = `${report.pid}:${report.process_start_ticks}:${mapping.start}`;
+    detail.open = opened.has(detail.dataset.identity);
+    detail.append(el("summary", "", `${mapping.start} · ${mapping.permissions} · ${mapping.path || "(anonymous)"} · ${BigInt(mapping.size_bytes).toLocaleString("en-US")} B`));
+    const meta = el("dl", "resource-meta binary-meta");
+    for (const [label, value] of [
+      ["Range", `${mapping.start} — ${mapping.end}`], ["Kind", mapping.kind],
+      ["Permissions", `${mapping.permissions} (p = private/COW, s = shared)`],
+      ["File offset", mapping.offset], ["Device / inode", `${mapping.device} / ${mapping.inode}`],
+      ["Residency", "Unknown per mapping; rollup above is process-wide"],
+    ]) meta.append(el("dt", "", label), el("dd", "", value));
+    detail.append(meta);
+    $("mapping-list").append(detail);
+  }
+}
+
+function renderStorage(report) {
+  $("mount-rows").replaceChildren();
+  $("device-rows").replaceChildren();
+  text("storage-scope", report?.note ?? "");
+  text("storage-interval", report ? `${report.interval_ms.toFixed(0)}ms interval` : "No sample");
+  if (!report) return;
+  const bytes = (value) => value == null ? "N/A" : `${BigInt(value).toLocaleString("en-US")} B`;
+  for (const mount of report.mounts) {
+    const row = el("tr");
+    const name = el("div", "process-name");
+    const label = el("div");
+    label.append(el("strong", "", mount.mountpoint), el("small", "", `${mount.source}${mount.read_only ? " · read-only" : ""}`));
+    if (mount.capacity_note) label.append(el("small", "", mount.capacity_note));
+    name.append(label);
+    cell(row, "").append(name);
+    [ `${mount.fs_type} / ${mount.device}`, bytes(mount.total_bytes), bytes(mount.available_bytes), bytes(mount.free_bytes),
+      mount.total_inodes ?? "N/A", mount.free_inodes ?? "N/A"].forEach((value) => cell(row, value, "mono"));
+    $("mount-rows").append(row);
+  }
+  for (const device of report.devices) {
+    const row = el("tr");
+    cell(row, `${device.name} / ${device.device}`, "mono");
+    [device.read_iops, device.write_iops, device.read_bytes_per_second, device.write_bytes_per_second,
+      device.mean_read_ms, device.mean_write_ms, device.average_queue]
+      .forEach((value) => cell(row, value == null ? "N/A" : value.toFixed(2), "mono"));
+    cell(row, device.in_flight, "mono");
+    $("device-rows").append(row);
+  }
+}
+
 function renderSnapshot(snapshot) {
   state.snapshot = snapshot;
   const system = snapshot.system;
@@ -270,7 +470,8 @@ async function refresh() {
     if (demo) {
       snapshot = window.LinuxScopeDemo.snapshot(pid);
     } else {
-      const response = await fetch(`./api/snapshot${pid == null ? "" : `?pid=${pid}`}`, { cache: "no-store" });
+      const inspectPid = resourcePanels[state.view] ? null : pid;
+      const response = await fetch(`./api/snapshot${inspectPid == null ? "" : `?pid=${inspectPid}`}`, { cache: "no-store" });
       const data = await response.json();
       if (!response.ok) throw new Error(data.error ?? `HTTP ${response.status}`);
       snapshot = data;
@@ -278,6 +479,7 @@ async function refresh() {
     if (version !== state.version) return;
     $("error").hidden = true;
     renderSnapshot(snapshot);
+    if (resourcePanels[state.view]) await refreshResource(pid, version);
   } catch (error) {
     if (version !== state.version) return;
     $("error").hidden = false;
@@ -287,6 +489,7 @@ async function refresh() {
     $("mode-badge").className = "mode-badge";
     $("connection-dot").className = "connection-dot";
     renderDetails(null);
+    resourcePanels[state.view]?.render(null);
   } finally {
     state.busy = false;
     if (version !== state.version) refresh();
@@ -404,7 +607,7 @@ function renderCommands() {
   for (const [index, [view, [label]]] of Object.entries(views).entries()) {
     if (!label.toLowerCase().includes(query)) continue;
     const button = el("button", "command-result");
-    button.append(el("span", "", label), el("kbd", "", index + 1));
+    button.append(el("span", "", label), el("kbd", "", view === "memory" ? "M" : view === "disk" ? "D" : index + 1));
     button.addEventListener("click", () => { $("command-dialog").close(); setView(view); });
     $("command-results").append(button);
   }
@@ -455,9 +658,11 @@ document.addEventListener("keydown", (event) => {
     return;
   }
   if (document.querySelector("dialog[open]") || event.target.matches("input, select, textarea, button, a")) return;
-  if (event.key >= "1" && event.key <= "7") setView(Object.keys(views)[Number(event.key) - 1]);
+  if (event.key >= "1" && event.key <= "9") setView(Object.keys(views)[Number(event.key) - 1]);
   else if (event.key === "/") { event.preventDefault(); setView("processes"); $("filter").focus(); }
   else if (event.key.toLowerCase() === "r") refresh();
+  else if (event.key.toLowerCase() === "m") setView("memory");
+  else if (event.key.toLowerCase() === "d") setView("disk");
   else if (event.key === "?") $("shortcut-dialog").showModal();
   else if (["ArrowDown", "ArrowUp"].includes(event.key) && ["overview", "processes"].includes(state.view)) {
     event.preventDefault();

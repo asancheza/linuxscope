@@ -1,7 +1,12 @@
 use anyhow::Result;
 use clap::{Parser, Subcommand};
-use linuxscope::{FD_EXPLANATION, collector, lab, tui, web};
+use linuxscope::{
+    FD_EXPLANATION, binary, collector, cpu, debugger, lab, memory, storage, tui, web,
+};
+use std::ffi::OsString;
 use std::net::SocketAddr;
+use std::path::PathBuf;
+use std::time::Duration;
 
 #[derive(Parser)]
 #[command(
@@ -35,6 +40,52 @@ enum Command {
         pid: u32,
         #[arg(long)]
         json: bool,
+    },
+    /// Sample logical CPU utilization, iowait and steal separately
+    Cpu {
+        #[arg(long)]
+        pid: Option<u32>,
+        #[arg(long)]
+        json: bool,
+        #[arg(long, default_value_t = 250, value_parser = clap::value_parser!(u64).range(50..=2000))]
+        interval_ms: u64,
+    },
+    /// Inspect individual threads, affinity and sampled CPU/context-switch rates
+    Threads {
+        pid: u32,
+        #[arg(long)]
+        json: bool,
+        #[arg(long, default_value_t = 250, value_parser = clap::value_parser!(u64).range(50..=2000))]
+        interval_ms: u64,
+    },
+    /// Inspect ELF headers, loader segments, sections and declared dependencies without execution
+    Binary {
+        #[arg(required_unless_present = "pid", conflicts_with = "pid")]
+        path: Option<PathBuf>,
+        #[arg(long)]
+        pid: Option<u32>,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Launch your ELF under installed GDB, stopped at the first instruction (Linux/terminal only)
+    Debug {
+        program: PathBuf,
+        #[arg(last = true)]
+        args: Vec<OsString>,
+    },
+    /// Explore kernel memory counters and optional process RSS/PSS/virtual mappings
+    Memory {
+        #[arg(long)]
+        pid: Option<u32>,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Filesystem capacity/inodes and sampled block-device I/O (no directory scan)
+    Disk {
+        #[arg(long)]
+        json: bool,
+        #[arg(long, default_value_t = 250, value_parser = clap::value_parser!(u64).range(50..=2000))]
+        interval_ms: u64,
     },
     /// Export observed resource relationships as JSON (not inferred OFDs)
     Graph {
@@ -99,6 +150,177 @@ fn main() -> Result<()> {
         }
         Command::Snapshot { pid, json } => show(pid, json),
         Command::Process { pid, json } | Command::Fd { pid, json } => show(Some(pid), json),
+        Command::Cpu {
+            pid,
+            json,
+            interval_ms,
+        } => show_cpu(pid, json, interval_ms),
+        Command::Threads {
+            pid,
+            json,
+            interval_ms,
+        } => show_cpu(Some(pid), json, interval_ms),
+        Command::Binary { path, pid, json } => {
+            let report = if let Some(pid) = pid {
+                binary::inspect_pid(pid)?
+            } else {
+                binary::inspect(&path.expect("path or PID required by CLI"))?
+            };
+            if json {
+                println!("{}", serde_json::to_string_pretty(&report)?);
+            } else {
+                println!(
+                    "{} | {} {} {} | {} bytes",
+                    report.path.escape_debug(),
+                    report.class,
+                    report.architecture,
+                    report.byte_order,
+                    report.file_bytes
+                );
+                println!(
+                    "{} | entry {} | interpreter {}",
+                    report.elf_type,
+                    report.entry,
+                    report
+                        .interpreter
+                        .as_deref()
+                        .unwrap_or("(none declared)")
+                        .escape_debug()
+                );
+                println!(
+                    "DT_NEEDED: {}",
+                    report.needed_libraries.join(", ").escape_debug()
+                );
+                println!(
+                    "\n{:<12} {:<4} {:<18} {:>12} {:>12}",
+                    "SEGMENT", "RWX", "VIRTUAL ADDRESS", "FILE BYTES", "MEM BYTES"
+                );
+                for segment in &report.segments {
+                    println!(
+                        "{:<12} {:<4} {:<18} {:>12} {:>12}",
+                        segment.kind,
+                        segment.permissions,
+                        segment.virtual_address,
+                        segment.file_bytes,
+                        segment.memory_bytes
+                    );
+                }
+                println!(
+                    "\n{:<24} {:<18} {:<18} {:>12}",
+                    "SECTION", "ADDRESS", "OFFSET", "BYTES"
+                );
+                for section in &report.sections {
+                    println!(
+                        "{:<24} {:<18} {:<18} {:>12}",
+                        section.name.escape_debug(),
+                        section.address,
+                        section.offset,
+                        section.size_bytes
+                    );
+                }
+                println!(
+                    "\nSymbol table entries: static {} / dynamic {}",
+                    report.static_symbol_entries, report.dynamic_symbol_entries
+                );
+                println!("{}", report.note);
+            }
+            Ok(())
+        }
+        Command::Debug { program, args } => debugger::run(&program, &args),
+        Command::Memory { pid, json } => {
+            let report = memory::inspect(pid)?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&report)?);
+            } else {
+                for (title, values) in [
+                    ("Kernel memory", Some(&report.host_bytes)),
+                    ("Process status", report.process_bytes.as_ref()),
+                    ("Process smaps rollup", report.rollup_bytes.as_ref()),
+                ] {
+                    println!("\n{title} (bytes)");
+                    if let Some(values) = values {
+                        for (name, value) in values {
+                            println!("{name:<20} {value:>18}");
+                        }
+                    } else {
+                        println!("Unavailable / no PID selected");
+                    }
+                }
+                println!(
+                    "\n{:<18} {:<18} {:<5} {:>12} MAPPING",
+                    "START", "END", "PERM", "VIRTUAL BYTES"
+                );
+                for mapping in report.mappings.iter().flatten() {
+                    println!(
+                        "{:<18} {:<18} {:<5} {:>12} {} [{}]",
+                        mapping.start,
+                        mapping.end,
+                        mapping.permissions,
+                        mapping.size_bytes,
+                        mapping.path.escape_debug(),
+                        mapping.kind
+                    );
+                }
+                println!("\n{}", report.note);
+                for warning in report.warnings {
+                    eprintln!("warning: {}", warning.escape_debug());
+                }
+            }
+            Ok(())
+        }
+        Command::Disk { json, interval_ms } => {
+            let report = storage::inspect(Duration::from_millis(interval_ms))?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&report)?);
+            } else {
+                println!("Filesystems: total / available bytes; total / free inodes");
+                for mount in &report.mounts {
+                    println!(
+                        "{} {} [{}] {} / {} bytes; {} / {} inodes{}",
+                        mount.mountpoint.escape_debug(),
+                        mount.source.escape_debug(),
+                        mount.fs_type.escape_debug(),
+                        mount.total_bytes.as_deref().unwrap_or("N/A"),
+                        mount.available_bytes.as_deref().unwrap_or("N/A"),
+                        mount.total_inodes.as_deref().unwrap_or("N/A"),
+                        mount.free_inodes.as_deref().unwrap_or("N/A"),
+                        if mount.read_only { " [read-only]" } else { "" }
+                    );
+                    if let Some(note) = &mount.capacity_note {
+                        println!("  {}", note.escape_debug());
+                    }
+                }
+                println!(
+                    "\n{:<14} {:>9} {:>9} {:>12} {:>12} {:>9} {:>9} {:>9}",
+                    "DEVICE",
+                    "READ/s",
+                    "WRITE/s",
+                    "READ B/s",
+                    "WRITE B/s",
+                    "READ ms",
+                    "WRITE ms",
+                    "AVG QUEUE"
+                );
+                for device in &report.devices {
+                    println!(
+                        "{:<14} {:>9} {:>9} {:>12} {:>12} {:>9} {:>9} {:>9}",
+                        device.name.escape_debug(),
+                        metric(device.read_iops),
+                        metric(device.write_iops),
+                        metric(device.read_bytes_per_second),
+                        metric(device.write_bytes_per_second),
+                        metric(device.mean_read_ms),
+                        metric(device.mean_write_ms),
+                        metric(device.average_queue)
+                    );
+                }
+                println!("\nSample {:.0}ms. {}", report.interval_ms, report.note);
+                for warning in report.warnings {
+                    eprintln!("warning: {}", warning.escape_debug());
+                }
+            }
+            Ok(())
+        }
     }
 }
 
@@ -194,6 +416,76 @@ fn show(pid: Option<u32>, json: bool) -> Result<()> {
         eprintln!("warning: {}", warning.escape_debug())
     }
     Ok(())
+}
+
+fn show_cpu(pid: Option<u32>, json: bool, interval_ms: u64) -> Result<()> {
+    let report = cpu::sample(pid, Duration::from_millis(interval_ms))?;
+    if json {
+        println!("{}", serde_json::to_string_pretty(&report)?);
+        return Ok(());
+    }
+    println!(
+        "{} logical CPUs | {:.0}ms sample | context switches/s {}",
+        report.logical_cpus,
+        report.interval_ms,
+        metric(report.context_switches_per_second)
+    );
+    println!(
+        "{:<8} {:>8} {:>8} {:>8} {:>8} {:>8}",
+        "CPU", "BUSY %", "USER %", "SYS %", "IOWAIT %", "STEAL %"
+    );
+    for cpu in &report.cpus {
+        println!(
+            "{:<8} {:>8} {:>8} {:>8} {:>8} {:>8}",
+            cpu.name,
+            metric(cpu.busy_percent),
+            metric(cpu.user_percent),
+            metric(cpu.system_percent),
+            metric(cpu.iowait_percent),
+            metric(cpu.steal_percent)
+        );
+    }
+    if let Some(threads) = &report.threads {
+        println!(
+            "\n{:>7} {:<16} {:<5} {:>8} {:>8} {:>10} {:>10} {:<12} WAIT",
+            "TID", "NAME", "STATE", "CPU %", "LAST CPU", "VOL/s", "INVOL/s", "ALLOWED CPUs"
+        );
+        for thread in threads {
+            println!(
+                "{:>7} {:<16} {:<5} {:>8} {:>8} {:>10} {:>10} {:<12} {}",
+                thread.tid,
+                thread.name.escape_debug(),
+                thread.state,
+                metric(thread.cpu_percent),
+                thread.last_cpu,
+                metric(thread.voluntary_switches_per_second),
+                metric(thread.involuntary_switches_per_second),
+                thread
+                    .allowed_cpus
+                    .as_deref()
+                    .unwrap_or("unknown")
+                    .escape_debug(),
+                thread
+                    .wait_channel
+                    .as_deref()
+                    .unwrap_or("unknown")
+                    .escape_debug()
+            );
+        }
+    }
+    println!("\nThread 100% = one logical CPU. R = running OR runnable. Last CPU is not affinity.");
+    println!("Busy excludes idle, iowait and steal. iowait is not per-thread I/O time.");
+    println!(
+        "Allowed CPUs describe affinity/cpuset, not cgroup CPU quota. Wait symbols alone do not prove a bottleneck."
+    );
+    for warning in &report.warnings {
+        eprintln!("warning: {}", warning.escape_debug());
+    }
+    Ok(())
+}
+
+fn metric(value: Option<f64>) -> String {
+    value.map(|n| format!("{n:.1}")).unwrap_or("N/A".into())
 }
 
 fn optional(value: Option<u64>) -> String {

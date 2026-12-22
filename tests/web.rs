@@ -116,5 +116,106 @@ fn api_reports_platform_or_live_state_without_success_shaped_errors() {
                 .await
                 .unwrap();
             assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+            for path in [
+                format!("/api/memory?pid={}", std::process::id()),
+                "/api/storage".into(),
+            ] {
+                let response = router()
+                    .oneshot(
+                        Request::builder()
+                            .uri(&path)
+                            .header("host", "127.0.0.1:8080")
+                            .body(Body::empty())
+                            .unwrap(),
+                    )
+                    .await
+                    .unwrap();
+                let status = response.status();
+                let data: serde_json::Value = serde_json::from_slice(
+                    &to_bytes(response.into_body(), 10_000_000).await.unwrap(),
+                )
+                .unwrap();
+                if cfg!(target_os = "linux") {
+                    assert_eq!(status, StatusCode::OK, "{path}: {data}");
+                    if path.starts_with("/api/memory") {
+                        assert!(data["host_bytes"]["MemTotal"].is_string());
+                        assert!(!data["mappings"].as_array().unwrap().is_empty());
+                    } else {
+                        assert!(data["mounts"].is_array());
+                        assert!(data["devices"].is_array());
+                    }
+                } else {
+                    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+                    assert!(data["error"].as_str().unwrap().contains("requires Linux"));
+                }
+            }
+            let response = router()
+                .oneshot(
+                    Request::builder()
+                        .uri(format!("/api/cpu?pid={}", std::process::id()))
+                        .header("host", "127.0.0.1:8080")
+                        .body(Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            let status = response.status();
+            let data: serde_json::Value =
+                serde_json::from_slice(&to_bytes(response.into_body(), 10_000_000).await.unwrap())
+                    .unwrap();
+            if cfg!(target_os = "linux") {
+                assert_eq!(status, StatusCode::OK);
+                assert!(data["logical_cpus"].as_u64().unwrap() > 0);
+                assert!(data["interval_ms"].as_f64().unwrap() >= 200.0);
+                assert!(
+                    data["threads"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .any(|t| t["tid"].as_u64() == Some(u64::from(std::process::id())))
+                );
+            } else {
+                assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+                assert!(data["error"].as_str().unwrap().contains("requires Linux"));
+                assert!(data.get("cpus").is_none());
+            }
+            let response = router()
+                .oneshot(
+                    Request::builder()
+                        .uri(format!("/api/binary?pid={}", std::process::id()))
+                        .header("host", "127.0.0.1:8080")
+                        .body(Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            let status = response.status();
+            let data: serde_json::Value =
+                serde_json::from_slice(&to_bytes(response.into_body(), 10_000_000).await.unwrap())
+                    .unwrap();
+            if cfg!(target_os = "linux") {
+                assert_eq!(status, StatusCode::OK);
+                assert!(
+                    data["segments"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .any(|s| s["kind"] == "LOAD")
+                );
+            } else {
+                assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+                assert!(data.get("segments").is_none());
+            }
+            let response = router()
+                .oneshot(
+                    Request::builder()
+                        .uri("/api/binary?path=/etc/passwd")
+                        .header("host", "127.0.0.1:8080")
+                        .body(Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(response.status(), StatusCode::BAD_REQUEST);
         });
 }

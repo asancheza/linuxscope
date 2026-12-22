@@ -10,6 +10,7 @@ anyhow = "1"
 axum = "0.8"
 clap = { version = "4", features = ["derive"] }
 crossterm = "0.29"
+goblin = { version = "0.10.7", default-features = false, features = ["elf32", "elf64", "endian_fd", "std"] }
 libc = "0.2"
 ratatui = "0.30"
 serde = { version = "1", features = ["derive"] }

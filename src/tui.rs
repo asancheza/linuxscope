@@ -1,4 +1,4 @@
-use crate::{collector, model::Snapshot};
+use crate::{collector, cpu, model::Snapshot};
 use anyhow::{Context, Result, bail};
 use crossterm::event::{self, Event, KeyCode, KeyEventKind};
 use ratatui::{
@@ -23,10 +23,12 @@ pub fn run() -> Result<()> {
 
 fn event_loop(terminal: &mut DefaultTerminal, mut state: Snapshot) -> Result<()> {
     let mut index = 0usize;
-    let mut inspected_pid = None;
+    let mut inspected_pid: Option<u32> = None;
     let mut error: Option<String> = None;
     let mut last_refresh = Instant::now();
     let mut scroll = 0u16;
+    let mut threads_view = false;
+    let mut cpu_report: Option<cpu::CpuReport> = None;
     loop {
         terminal.draw(|frame| {
             let areas = Layout::vertical([
@@ -40,7 +42,32 @@ fn event_loop(terminal: &mut DefaultTerminal, mut state: Snapshot) -> Result<()>
                 system.memory_available_bytes as f64 / 1048576.0,
                 system.memory_total_bytes as f64 / 1048576.0, state.processes.len());
             frame.render_widget(Paragraph::new(header).block(Block::bordered().title("LinuxScope / live")), areas[0]);
-            if let Some(selected) = &state.selected {
+            if threads_view {
+                let mut lines = vec!["100% = one logical CPU | R = running/runnable | last CPU is not affinity".into()];
+                if let Some(report) = &cpu_report {
+                    lines.push(format!("{} logical CPUs | {:.0}ms sample", report.logical_cpus, report.interval_ms));
+                    for cpu in &report.cpus {
+                        lines.push(format!("{:<7} busy {:>6}% | user {:>6}% | sys {:>6}% | iowait {:>6}% | steal {:>6}%",
+                            cpu.name, percent(cpu.busy_percent), percent(cpu.user_percent), percent(cpu.system_percent),
+                            percent(cpu.iowait_percent), percent(cpu.steal_percent)));
+                    }
+                    lines.push("\nTID     NAME              STATE  CPU %   LAST  VOL/s  INVOL/s  ALLOWED CPUs / WAIT".into());
+                    for thread in report.threads.iter().flatten() {
+                        lines.push(format!("{:<7} {:<17} {:<5} {:>6} {:>5} {:>6} {:>8}  {} / {}",
+                            thread.tid, clean(&thread.name), thread.state, percent(thread.cpu_percent), thread.last_cpu,
+                            percent(thread.voluntary_switches_per_second), percent(thread.involuntary_switches_per_second),
+                            clean(thread.allowed_cpus.as_deref().unwrap_or("unknown")),
+                            clean(thread.wait_channel.as_deref().unwrap_or("unknown"))));
+                    }
+                    lines.push("iowait is not per-thread I/O time. Affinity is not a CPU quota. Wait symbols are clues, not diagnoses.".into());
+                    lines.extend(report.warnings.iter().map(|w| format!("WARNING: {}", clean(w))));
+                } else {
+                    lines.push("No CPU sample available.".into());
+                }
+                frame.render_widget(Paragraph::new(lines.join("\n")).scroll((scroll, 0))
+                    .block(Block::bordered().title(format!("Threads & CPU / PID {}", inspected_pid.map(|pid| pid.to_string()).unwrap_or_default())))
+                    .wrap(Wrap { trim: false }), areas[1]);
+            } else if let Some(selected) = &state.selected {
                 let mut lines = vec![
                     format!("PID {} {} | FDs {} | soft limit {}",
                         selected.process.pid, clean(&selected.process.name), selected.descriptors.len(),
@@ -82,7 +109,7 @@ fn event_loop(terminal: &mut DefaultTerminal, mut state: Snapshot) -> Result<()>
                 format!("Collection error (last successful data retained): {}\nEsc: back | q: quit", clean(error))
             } else {
                 let warning = state.warnings.first().map(|w| clean(w)).unwrap_or_default();
-                format!("j/k or arrows: select/scroll | Enter: inspect | Esc: back | r: refresh | q: quit\n{} permission/race warnings {}",
+                format!("j/k: select/scroll | Enter: FDs | t: threads/CPU | Esc: back | r: refresh | q: quit\n{} permission/race warnings {}",
                     state.warnings.len(), warning)
             };
             frame.render_widget(Paragraph::new(message).wrap(Wrap { trim: false })
@@ -120,8 +147,19 @@ fn event_loop(terminal: &mut DefaultTerminal, mut state: Snapshot) -> Result<()>
                             last_refresh = Instant::now() - Duration::from_secs(2);
                         }
                     }
+                    KeyCode::Char('t') => {
+                        if inspected_pid.is_none() {
+                            inspected_pid = state.processes.get(index).map(|p| p.pid);
+                        }
+                        threads_view = inspected_pid.is_some() && !threads_view;
+                        cpu_report = None;
+                        scroll = 0;
+                        last_refresh = Instant::now() - Duration::from_secs(2);
+                    }
                     KeyCode::Esc => {
                         inspected_pid = None;
+                        threads_view = false;
+                        cpu_report = None;
                         scroll = 0;
                         last_refresh = Instant::now() - Duration::from_secs(2);
                     }
@@ -134,7 +172,7 @@ fn event_loop(terminal: &mut DefaultTerminal, mut state: Snapshot) -> Result<()>
         }
         if last_refresh.elapsed() >= Duration::from_secs(2) {
             let selected_identity = state.processes.get(index).map(|p| (p.pid, p.start_ticks));
-            match collector::snapshot(inspected_pid) {
+            match collector::snapshot(if threads_view { None } else { inspected_pid }) {
                 Ok(next) => {
                     index = selected_identity
                         .and_then(|id| {
@@ -145,7 +183,20 @@ fn event_loop(terminal: &mut DefaultTerminal, mut state: Snapshot) -> Result<()>
                         .unwrap_or(index)
                         .min(next.processes.len().saturating_sub(1));
                     state = next;
-                    error = None;
+                    if threads_view {
+                        match cpu::sample(inspected_pid, Duration::from_millis(200)) {
+                            Ok(report) => {
+                                cpu_report = Some(report);
+                                error = None;
+                            }
+                            Err(e) => {
+                                cpu_report = None;
+                                error = Some(format!("{e:#}"));
+                            }
+                        }
+                    } else {
+                        error = None;
+                    }
                 }
                 Err(e) => error = Some(format!("{e:#}")),
             }
@@ -156,6 +207,10 @@ fn event_loop(terminal: &mut DefaultTerminal, mut state: Snapshot) -> Result<()>
 
 fn opt(value: Option<u64>) -> String {
     value.map(|n| n.to_string()).unwrap_or("-".into())
+}
+
+fn percent(value: Option<f64>) -> String {
+    value.map(|n| format!("{n:.1}")).unwrap_or("N/A".into())
 }
 
 fn clean(text: &str) -> String {
