@@ -5,6 +5,8 @@ pub mod debugger;
 pub mod lab;
 pub mod memory;
 pub mod model;
+mod resource_io;
+mod resource_root;
 pub mod storage;
 pub mod tracing;
 pub mod traffic;

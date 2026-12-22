@@ -6,6 +6,20 @@ use std::{
     time::{Duration, Instant},
 };
 
+#[cfg(unix)]
+#[path = "storage_files.rs"]
+mod files;
+#[cfg(unix)]
+pub use files::{
+    DirectoryEntry, DirectoryReport, FileMetadata, FilesystemExplorer, ScanLimits, ScanReport,
+};
+
+#[path = "storage_process.rs"]
+mod process;
+pub use process::{
+    OpenDeletedFile, OpenDeletedReport, ProcessIoReport, open_deleted, sample_process_io,
+};
+
 #[derive(Debug, Serialize)]
 pub struct StorageReport {
     pub interval_ms: f64,
