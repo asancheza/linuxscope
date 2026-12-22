@@ -6,6 +6,7 @@ pub mod lab;
 pub mod memory;
 pub mod model;
 pub mod storage;
+pub mod tracing;
 pub mod tui;
 pub mod web;
 
