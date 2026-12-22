@@ -1,6 +1,6 @@
 use super::{
-    CaptureIdentity, CaptureOptions, CaptureStatus, PacketView, Shared, SocketEvidence,
-    append_record, packet, unix_us,
+    CaptureEndpoint, CaptureIdentity, CaptureOptions, CaptureProtocol, CaptureStatus, PacketView,
+    Shared, SocketEvidence, append_record, packet, unix_us,
 };
 use anyhow::{Context, Result, bail};
 use std::{
@@ -29,6 +29,34 @@ struct Rule {
     local: SocketAddr,
     remote: SocketAddr,
     state: String,
+}
+
+struct EndpointRule {
+    address: IpAddr,
+    port: u16,
+    protocol: CaptureProtocol,
+}
+
+impl EndpointRule {
+    fn new(endpoint: &CaptureEndpoint) -> Result<Self> {
+        Ok(Self {
+            address: endpoint.parsed_address()?.to_canonical(),
+            port: endpoint.port,
+            protocol: endpoint.protocol,
+        })
+    }
+
+    fn matches(&self, flow: &packet::Flow) -> bool {
+        let protocol_matches = match self.protocol {
+            CaptureProtocol::Tcp => flow.protocol == 6,
+            CaptureProtocol::Udp => flow.protocol == 17,
+            CaptureProtocol::Both => matches!(flow.protocol, 6 | 17),
+        };
+        let endpoint_matches = |endpoint: SocketAddr| {
+            endpoint.port() == self.port && normalized(endpoint.ip()) == self.address
+        };
+        protocol_matches && (endpoint_matches(flow.source) || endpoint_matches(flow.destination))
+    }
 }
 
 fn normalized(ip: IpAddr) -> IpAddr {
@@ -236,6 +264,7 @@ pub(super) struct Prepared {
     pub sockets: Vec<SocketEvidence>,
     namespace: Namespace,
     initial_rules: BTreeMap<u64, Rule>,
+    endpoint: Option<EndpointRule>,
     proc_dir: PathBuf,
 }
 
@@ -258,8 +287,17 @@ impl Prepared {
             .as_ref()
             .map(|n| n.parse::<u64>())
             .transpose()?;
-        let initial_rules = rules(&proc_dir, selected)?;
-        if initial_rules.is_empty() {
+        let endpoint = options
+            .endpoint
+            .as_ref()
+            .map(EndpointRule::new)
+            .transpose()?;
+        let initial_rules = if endpoint.is_some() {
+            BTreeMap::new()
+        } else {
+            rules(&proc_dir, selected)?
+        };
+        if endpoint.is_none() && initial_rules.is_empty() {
             bail!("no eligible bound TCP/UDP sockets for target/selection; capture not started");
         }
         // AF_PACKET is created in this thread's namespace, not implicitly in the target PID's.
@@ -290,10 +328,14 @@ impl Prepared {
                 .context("setting bounded packet receive buffer");
         }
         verify_identity(options.pid, &ticks, &ns)?;
-        let current_rules = rules(&proc_dir, selected)?;
-        for (inode, rule) in &initial_rules {
-            if current_rules.get(inode) != Some(rule) {
-                bail!("target socket changed while starting capture; retry with a fresh selection");
+        if endpoint.is_none() {
+            let current_rules = rules(&proc_dir, selected)?;
+            for (inode, rule) in &initial_rules {
+                if current_rules.get(inode) != Some(rule) {
+                    bail!(
+                        "target socket changed while starting capture; retry with a fresh selection"
+                    );
+                }
             }
         }
         Ok(Self {
@@ -306,6 +348,7 @@ impl Prepared {
             sockets: initial_rules.values().map(Rule::evidence).collect(),
             namespace: ns,
             initial_rules,
+            endpoint,
             proc_dir,
         })
     }
@@ -316,6 +359,9 @@ impl Prepared {
             &self.identity.start_ticks,
             &self.namespace,
         )?;
+        if self.endpoint.is_some() {
+            return Ok(());
+        }
         let current = rules(&self.proc_dir, None)?;
         for (inode, initial) in &self.initial_rules {
             let Some(rule) = current.get(inode) else {
@@ -499,16 +545,32 @@ impl Prepared {
                 state.view.stats.unmatched_packets += 1;
                 continue;
             };
-            let matched: Vec<String> = self
-                .initial_rules
-                .values()
-                .filter(|rule| rule.matches(&flow))
-                .map(|rule| rule.inode.to_string())
-                .collect();
-            if matched.is_empty() {
-                state.view.stats.unmatched_packets += 1;
-                continue;
-            }
+            let (matched, correlation) = if let Some(endpoint) = &self.endpoint {
+                if !endpoint.matches(&flow) {
+                    state.view.stats.unmatched_packets += 1;
+                    continue;
+                }
+                (Vec::new(), "namespace_endpoint")
+            } else {
+                let rules: Vec<_> = self
+                    .initial_rules
+                    .values()
+                    .filter(|rule| rule.matches(&flow))
+                    .collect();
+                if rules.is_empty() {
+                    state.view.stats.unmatched_packets += 1;
+                    continue;
+                }
+                let correlation = if rules.iter().any(|rule| rule.broad()) {
+                    "listener_or_unconnected_port"
+                } else {
+                    "initial_tuple"
+                };
+                (
+                    rules.iter().map(|rule| rule.inode.to_string()).collect(),
+                    correlation,
+                )
+            };
             if state.pcap.len() + 16 + captured_len > options.max_bytes {
                 state.view.stats.limit_reached = true;
                 return Ok("byte_limit");
@@ -529,6 +591,7 @@ impl Prepared {
                 wire_len,
                 captured_len,
                 truncated: wire_len > captured_len,
+                correlation: correlation.into(),
                 matched_socket_inodes: matched,
                 layers: decoded.layers,
                 payload_preview_hex: decoded.preview,
@@ -550,6 +613,57 @@ impl Prepared {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn endpoint_matches_literal_address_port_and_protocol_in_both_directions() {
+        let mut endpoint = EndpointRule::new(&CaptureEndpoint {
+            address: "127.0.0.53".into(),
+            port: 53,
+            protocol: CaptureProtocol::Udp,
+        })
+        .unwrap();
+        let mut flow = packet::Flow {
+            protocol: 17,
+            source: "127.0.0.1:32100".parse().unwrap(),
+            destination: "127.0.0.53:53".parse().unwrap(),
+        };
+        assert!(endpoint.matches(&flow));
+        std::mem::swap(&mut flow.source, &mut flow.destination);
+        assert!(endpoint.matches(&flow));
+        flow.source.set_port(54);
+        assert!(!endpoint.matches(&flow));
+        flow.source = "127.0.0.54:53".parse().unwrap();
+        assert!(!endpoint.matches(&flow));
+        flow.source = "127.0.0.53:53".parse().unwrap();
+        flow.protocol = 6;
+        assert!(!endpoint.matches(&flow));
+        endpoint.protocol = CaptureProtocol::Tcp;
+        assert!(endpoint.matches(&flow));
+        endpoint.protocol = CaptureProtocol::Both;
+        assert!(endpoint.matches(&flow));
+        flow.protocol = 17;
+        assert!(endpoint.matches(&flow));
+        flow.protocol = 1;
+        assert!(!endpoint.matches(&flow));
+        let ipv6 = EndpointRule::new(&CaptureEndpoint {
+            address: "::1".into(),
+            port: 53,
+            protocol: CaptureProtocol::Both,
+        })
+        .unwrap();
+        flow.protocol = 17;
+        flow.source = "[::1]:53".parse().unwrap();
+        assert!(ipv6.matches(&flow));
+        assert!(!endpoint.matches(&flow));
+        let mapped = EndpointRule::new(&CaptureEndpoint {
+            address: "::ffff:127.0.0.53".into(),
+            port: 53,
+            protocol: CaptureProtocol::Udp,
+        })
+        .unwrap();
+        flow.source = "127.0.0.53:53".parse().unwrap();
+        assert!(mapped.matches(&flow));
+    }
 
     #[test]
     fn distinguishes_tuple_candidates_from_listener_breadth() {

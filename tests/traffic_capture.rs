@@ -1,7 +1,9 @@
 //! Live tests are opt-in and must only run inside an isolated, network-disabled container.
 #![cfg(target_os = "linux")]
 
-use linuxscope::traffic::{CaptureManager, CaptureOptions, CaptureStatus};
+use linuxscope::traffic::{
+    CaptureEndpoint, CaptureManager, CaptureOptions, CaptureProtocol, CaptureScope, CaptureStatus,
+};
 use std::{
     fs,
     io::{Read, Write},
@@ -41,6 +43,7 @@ fn options(inode: String) -> CaptureOptions {
                 .to_string(),
         ),
         socket_inode: Some(inode),
+        endpoint: None,
         duration_ms: 2_000,
         max_packets: 256,
         max_bytes: 256 * 1024,
@@ -306,4 +309,240 @@ fn traffic_live_established_tuple_excludes_new_unrelated_connections() {
     let pcap = manager.pcap().unwrap();
     assert!(!pcap.windows(marker.len()).any(|bytes| bytes == marker));
     assert!(view.stats.unmatched_packets > 0);
+}
+
+struct OwnedChild(std::process::Child);
+
+impl Drop for OwnedChild {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+fn socketless_context() -> OwnedChild {
+    let child = OwnedChild(
+        std::process::Command::new("/bin/sleep")
+            .arg("30")
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .unwrap(),
+    );
+    for entry in fs::read_dir(format!("/proc/{}/fd", child.0.id())).unwrap() {
+        let target = fs::read_link(entry.unwrap().path()).unwrap();
+        assert!(!target.to_string_lossy().starts_with("socket:["));
+    }
+    child
+}
+
+fn endpoint_options(
+    pid: u32,
+    address: std::net::SocketAddr,
+    protocol: CaptureProtocol,
+) -> CaptureOptions {
+    CaptureOptions {
+        pid,
+        expected_start_ticks: Some(
+            linuxscope::collector::process(pid)
+                .unwrap()
+                .start_ticks
+                .to_string(),
+        ),
+        endpoint: Some(CaptureEndpoint {
+            address: address.ip().to_string(),
+            port: address.port(),
+            protocol,
+        }),
+        duration_ms: 2_000,
+        max_packets: 256,
+        ..Default::default()
+    }
+}
+
+#[test]
+#[ignore = "requires isolated Docker --network none, CAP_NET_RAW and LINUXSCOPE_CAPTURE_TEST=1"]
+fn traffic_live_endpoint_dns_new_sockets_and_unrelated_endpoint_exclusion() {
+    isolated();
+    let context = socketless_context();
+    let dns = UdpSocket::bind("127.0.0.53:53").unwrap();
+    dns.set_read_timeout(Some(Duration::from_secs(1))).unwrap();
+    let other_port = UdpSocket::bind("127.0.0.53:0").unwrap();
+    let other_address = UdpSocket::bind("127.0.0.54:53").unwrap();
+    let tcp = TcpListener::bind("127.0.0.53:53").unwrap();
+    let manager = CaptureManager::new();
+    let mut options = endpoint_options(
+        context.0.id(),
+        dns.local_addr().unwrap(),
+        CaptureProtocol::Udp,
+    );
+    let mut process_only = options.clone();
+    process_only.endpoint = None;
+    assert!(
+        manager
+            .start(process_only)
+            .unwrap_err()
+            .to_string()
+            .contains("no eligible")
+    );
+    assert!(manager.poll().unwrap().is_none());
+    let started = manager.start(options.clone()).unwrap();
+    assert_eq!(started.scope, CaptureScope::NamespaceEndpoint);
+    assert!(started.sockets.is_empty());
+    assert!(started.warnings[0].contains("ANY process"));
+    assert!(
+        !started
+            .warnings
+            .iter()
+            .any(|w| w.contains("frozen initial"))
+    );
+    assert_eq!(
+        serde_json::to_value(&started).unwrap()["scope"],
+        "namespace_endpoint"
+    );
+    let mut query = vec![0x34, 0x56, 1, 0, 0, 1, 0, 0, 0, 0, 0, 0];
+    query.extend_from_slice(b"\x07example\x04test\0\0\x01\0\x01");
+    for _ in 0..2 {
+        // These short-lived clients belong to this test, NOT to the selected sleep PID.
+        let client = UdpSocket::bind("127.0.0.1:0").unwrap();
+        client
+            .set_read_timeout(Some(Duration::from_secs(1)))
+            .unwrap();
+        client.send_to(&query, dns.local_addr().unwrap()).unwrap();
+        let mut buffer = [0; 128];
+        let (length, peer) = dns.recv_from(&mut buffer).unwrap();
+        buffer[2] = 0x81;
+        buffer[3] = 0x80;
+        dns.send_to(&buffer[..length], peer).unwrap();
+        assert!(client.recv_from(&mut buffer).unwrap().0 > 0);
+    }
+    let unrelated = UdpSocket::bind("127.0.0.1:0").unwrap();
+    let wrong_port = b"excluded-other-port";
+    let wrong_address = b"excluded-other-address";
+    let wrong_protocol = b"excluded-tcp-protocol";
+    unrelated
+        .send_to(wrong_port, other_port.local_addr().unwrap())
+        .unwrap();
+    unrelated
+        .send_to(wrong_address, other_address.local_addr().unwrap())
+        .unwrap();
+    let mut unrelated_tcp = TcpStream::connect(tcp.local_addr().unwrap()).unwrap();
+    let (_unrelated_peer, _) = tcp.accept().unwrap();
+    unrelated_tcp.write_all(wrong_protocol).unwrap();
+    std::thread::sleep(Duration::from_millis(50));
+    let view = manager.stop().unwrap();
+    assert!(
+        matches!(view.status, CaptureStatus::Stopped),
+        "{:?}",
+        view.error
+    );
+    assert_eq!(view.identity.pid, context.0.id());
+    assert!(view.sockets.is_empty());
+    assert!(view.packets.len() >= 4);
+    assert!(
+        view.packets
+            .iter()
+            .all(|p| p.correlation == "namespace_endpoint" && p.matched_socket_inodes.is_empty())
+    );
+    assert!(view.packets.iter().any(|p| {
+        p.layers
+            .iter()
+            .any(|layer| layer.name == "dns" && layer.fields["flags"] == "0x0100")
+    }));
+    assert!(view.packets.iter().any(|p| {
+        p.layers
+            .iter()
+            .any(|layer| layer.name == "dns" && layer.fields["flags"] == "0x8180")
+    }));
+    assert!(view.stats.unmatched_packets > 0);
+    let pcap = manager.pcap().unwrap();
+    for marker in [wrong_port.as_slice(), wrong_address, wrong_protocol] {
+        assert!(!pcap.windows(marker.len()).any(|bytes| bytes == marker));
+    }
+    assert_eq!(
+        serde_json::to_vec(&view).unwrap(),
+        serde_json::to_vec(&manager.stop().unwrap()).unwrap()
+    );
+
+    options.endpoint.as_mut().unwrap().protocol = CaptureProtocol::Both;
+    manager.start(options).unwrap();
+    let mut client = TcpStream::connect(tcp.local_addr().unwrap()).unwrap();
+    let (mut server, _) = tcp.accept().unwrap();
+    server
+        .set_read_timeout(Some(Duration::from_secs(1)))
+        .unwrap();
+    let mut tcp_query = Vec::from((query.len() as u16).to_be_bytes());
+    tcp_query.extend_from_slice(&query);
+    client.write_all(&tcp_query).unwrap();
+    let mut received = vec![0; tcp_query.len()];
+    server.read_exact(&mut received).unwrap();
+    let udp = UdpSocket::bind("127.0.0.1:0").unwrap();
+    udp.send_to(&query, dns.local_addr().unwrap()).unwrap();
+    std::thread::sleep(Duration::from_millis(50));
+    let both = manager.stop().unwrap();
+    assert!(
+        matches!(both.status, CaptureStatus::Stopped),
+        "{:?}",
+        both.error
+    );
+    for transport in ["tcp", "udp"] {
+        assert!(
+            both.packets
+                .iter()
+                .any(|p| p.layers.iter().any(|l| l.name == transport)
+                    && p.layers.iter().any(|l| l.name == "dns"))
+        );
+    }
+}
+
+#[test]
+#[ignore = "requires isolated Docker --network none, CAP_NET_RAW and LINUXSCOPE_CAPTURE_TEST=1"]
+fn traffic_live_endpoint_limits_and_context_exit() {
+    isolated();
+    let mut context = socketless_context();
+    let server = UdpSocket::bind("127.0.0.1:0").unwrap();
+    let mut options = endpoint_options(
+        context.0.id(),
+        server.local_addr().unwrap(),
+        CaptureProtocol::Udp,
+    );
+    let manager = CaptureManager::new();
+    let mut stale = options.clone();
+    stale.expected_start_ticks = Some(u64::MAX.to_string());
+    assert!(
+        manager
+            .start(stale)
+            .unwrap_err()
+            .to_string()
+            .contains("lifetime")
+    );
+    options.max_packets = 1;
+    options.snaplen = 128;
+    manager.start(options.clone()).unwrap();
+    let sender = UdpSocket::bind("127.0.0.1:0").unwrap();
+    sender
+        .send_to(&[0x5a; 512], server.local_addr().unwrap())
+        .unwrap();
+    let view = wait_finished(&manager);
+    assert_eq!(view.stop_reason.as_deref(), Some("packet_limit"));
+    assert_eq!(view.scope, CaptureScope::NamespaceEndpoint);
+    assert_eq!(view.stats.truncated_packets, 1);
+    assert!(view.packets[0].matched_socket_inodes.is_empty());
+    options.max_packets = 256;
+    manager.start(options).unwrap();
+    context.0.kill().unwrap();
+    context.0.wait().unwrap();
+    let deadline = Instant::now() + Duration::from_secs(2);
+    let failed = loop {
+        let view = manager.poll().unwrap().unwrap();
+        if !matches!(view.status, CaptureStatus::Running) {
+            break view;
+        }
+        assert!(Instant::now() < deadline);
+        std::thread::sleep(Duration::from_millis(10));
+    };
+    assert!(matches!(failed.status, CaptureStatus::Failed));
+    assert!(failed.error.is_some());
+    assert!(failed.packets.is_empty());
 }

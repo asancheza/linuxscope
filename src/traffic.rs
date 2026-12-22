@@ -12,13 +12,54 @@ mod linux;
 #[cfg(any(target_os = "linux", test))]
 mod packet;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CaptureProtocol {
+    Tcp,
+    Udp,
+    Both,
+}
+
+/// Explicit opt-in to traffic for an endpoint in the current network namespace,
+/// including other processes. This is not a process-ownership filter.
+#[derive(Debug, Clone, Serialize)]
+pub struct CaptureEndpoint {
+    pub address: String,
+    pub port: u16,
+    pub protocol: CaptureProtocol,
+}
+
+impl CaptureEndpoint {
+    fn parsed_address(&self) -> Result<std::net::IpAddr> {
+        if self.address.len() > 45 {
+            bail!("endpoint address must be a literal non-unspecified IPv4/IPv6 address");
+        }
+        let address: std::net::IpAddr = self.address.parse().context(
+            "endpoint address must be a literal IPv4/IPv6 address, not a hostname or filter",
+        )?;
+        if address.to_canonical().is_unspecified() || self.port == 0 {
+            bail!("endpoint requires a non-unspecified IP address and nonzero port");
+        }
+        Ok(address)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CaptureScope {
+    InitialProcessSockets,
+    NamespaceEndpoint,
+}
+
 #[derive(Debug, Clone, Serialize)]
 pub struct CaptureOptions {
     pub pid: u32,
     /// Optional caller-selected process lifetime, as a decimal string.
     pub expected_start_ticks: Option<String>,
-    /// Decimal socket inode from the selected process; None selects its initial TCP/UDP sockets.
+    /// Decimal socket inode; None selects initial process sockets unless endpoint is explicitly set.
     pub socket_inode: Option<String>,
+    /// Broader namespace endpoint traffic, not process ownership; excludes socket_inode selection.
+    pub endpoint: Option<CaptureEndpoint>,
     pub duration_ms: u64,
     pub max_packets: usize,
     /// Includes the PCAP global header and per-record headers.
@@ -33,6 +74,7 @@ impl Default for CaptureOptions {
             pid: 0,
             expected_start_ticks: None,
             socket_inode: None,
+            endpoint: None,
             duration_ms: 10_000,
             max_packets: 1_000,
             max_bytes: 4 * 1024 * 1024,
@@ -64,6 +106,12 @@ impl CaptureOptions {
             && (ticks.len() > 20 || ticks.parse::<u64>().is_err())
         {
             bail!("expected_start_ticks must be a decimal u64 string");
+        }
+        if let Some(endpoint) = &self.endpoint {
+            if self.socket_inode.is_some() {
+                bail!("endpoint and socket_inode are mutually exclusive capture scopes");
+            }
+            endpoint.parsed_address()?;
         }
         Ok(())
     }
@@ -119,6 +167,8 @@ pub struct PacketView {
     pub wire_len: usize,
     pub captured_len: usize,
     pub truncated: bool,
+    /// In endpoint mode this is "namespace_endpoint", with no inferred socket inodes.
+    pub correlation: String,
     pub matched_socket_inodes: Vec<String>,
     pub layers: Vec<PacketLayer>,
     pub payload_preview_hex: String,
@@ -138,6 +188,7 @@ pub struct CaptureView {
     pub stop_reason: Option<String>,
     pub error: Option<String>,
     pub backend: String,
+    pub scope: CaptureScope,
     pub identity: CaptureIdentity,
     pub options: CaptureOptions,
     pub started_unix_ms: String,
@@ -191,6 +242,28 @@ impl CaptureManager {
         {
             let prepared = linux::Prepared::new(&options)?;
             let now = unix_us()?;
+            let scope = if options.endpoint.is_some() {
+                CaptureScope::NamespaceEndpoint
+            } else {
+                CaptureScope::InitialProcessSockets
+            };
+            let mut warnings = if options.endpoint.is_some() {
+                vec![
+                    "EXPLICIT NAMESPACE ENDPOINT SCOPE: captures matching TCP/UDP endpoint traffic from ANY process in the current network namespace, including sockets opened after Start. The selected PID provides lifetime/namespace context ONLY; no packet or socket ownership by that PID is inferred. This broader capture may expose other processes' sensitive traffic.".into(),
+                    "Endpoint matching checks the literal address and port in either direction across supported interfaces; the protocol selection is explicit. No initial process socket is required or tracked. Selected PID lifetime and network namespace are checked every 250ms and at completion, with a non-atomic race window.".into(),
+                ]
+            } else {
+                vec![
+                    "Correlation uses frozen initial TCP/UDP tuples, not PID packet filtering. Matching packets are candidates, not proof this process sent/received them. Shared/inherited sockets and SO_REUSEPORT ownership are not resolved.".into(),
+                    "Listener/unconnected sockets match a local port (and address unless wildcard); this includes other processes using that endpoint and newly accepted flows. New unrelated sockets are excluded. Initial sockets are rechecked every 250ms; changes/closure stop capture, with a non-atomic race window.".into(),
+                ]
+            };
+            warnings.extend([
+                "Capture requires CAP_NET_RAW in the current network namespace. No elevation, installation, namespace entry or TLS decryption is performed.".into(),
+                "All interfaces in this namespace feed the packet socket before user-space filtering; no promiscuous mode is enabled. Unmatched bytes are discarded, not exported. Kernel received/dropped counters become available after Stop and cover this broader stream, not just the selected capture scope. Loopback and multi-interface observations can duplicate packets.".into(),
+                "Timestamps are user-space receipt times. Offloads may alter checksums/segmentation. Ethernet/loopback only; IPv4/IPv6 TCP/UDP, up to two VLAN tags; fragments and IPv6 extension headers are not correlated. No stream reassembly; DNS and visible HTTP are packet-local, bounded, best-effort decodes.".into(),
+                "Payload previews, decoded layers and PCAP can contain sensitive data. Capture data stays in manager memory until replaced or the manager is dropped; explicit PCAP export returns a copy without clearing the session. Integrations must not log it. Stop freezes the capture; process memory/exports are not encrypted.".into(),
+            ]);
             let shared = Arc::new(Mutex::new(Shared {
                 pcap: pcap_header(options.snaplen),
                 view: CaptureView {
@@ -199,21 +272,18 @@ impl CaptureManager {
                     stop_reason: None,
                     error: None,
                     backend: "linux_af_packet".into(),
+                    scope,
                     identity: prepared.identity.clone(),
                     options: options.clone(),
                     started_unix_ms: (now / 1_000).to_string(),
                     ended_unix_ms: None,
                     sockets: prepared.sockets.clone(),
-                    stats: CaptureStats { retained_pcap_bytes: 24, ..Default::default() },
+                    stats: CaptureStats {
+                        retained_pcap_bytes: 24,
+                        ..Default::default()
+                    },
                     packets: Vec::new(),
-                    warnings: vec![
-                        "Capture requires CAP_NET_RAW in the current network namespace. No elevation, installation, namespace entry or TLS decryption is performed.".into(),
-                        "Correlation uses frozen initial TCP/UDP tuples, not PID packet filtering. Matching packets are candidates, not proof this process sent/received them. Shared/inherited sockets and SO_REUSEPORT ownership are not resolved.".into(),
-                        "Listener/unconnected sockets match a local port (and address unless wildcard); this includes other processes using that endpoint and newly accepted flows. New unrelated sockets are excluded. Initial sockets are rechecked every 250ms; changes/closure stop capture, with a non-atomic race window.".into(),
-                        "All interfaces in this namespace feed the packet socket before user-space filtering; no promiscuous mode is enabled. Unmatched bytes are discarded, not exported. Kernel received/dropped counters become available after Stop and cover this broader stream, not just the selected process. Loopback and multi-interface observations can duplicate packets.".into(),
-                        "Timestamps are user-space receipt times. Offloads may alter checksums/segmentation. Ethernet/loopback only; IPv4/IPv6 TCP/UDP, up to two VLAN tags; fragments and IPv6 extension headers are not correlated. No stream reassembly; DNS and visible HTTP are packet-local, bounded, best-effort decodes.".into(),
-                        "Payload previews, decoded layers and PCAP can contain sensitive data. Capture data stays in manager memory until replaced or the manager is dropped; explicit PCAP export returns a copy without clearing the session. Integrations must not log it. Stop freezes the capture; process memory/exports are not encrypted.".into(),
-                    ],
+                    warnings,
                 },
             }));
             let stop = Arc::new(AtomicBool::new(false));
@@ -385,6 +455,54 @@ mod tests {
         assert!(options.validate().is_err());
         options.socket_inode = None;
         options.expected_start_ticks = Some("not a lifetime".into());
+        assert!(options.validate().is_err());
+    }
+
+    #[test]
+    fn endpoint_scope_requires_explicit_literal_non_wildcard_selection() {
+        let mut options = CaptureOptions {
+            pid: 1,
+            ..Default::default()
+        };
+        assert!(options.endpoint.is_none());
+        assert!(options.validate().is_ok());
+        let endpoint = CaptureEndpoint {
+            address: "127.0.0.53".into(),
+            port: 53,
+            protocol: CaptureProtocol::Both,
+        };
+        options.endpoint = Some(endpoint.clone());
+        assert!(options.validate().is_ok());
+        for address in [
+            "",
+            "localhost",
+            "0.0.0.0",
+            "::",
+            "::ffff:0.0.0.0",
+            "127.0.0.1:53",
+            "127.0.0.0/8",
+            "host 127.0.0.1 or port 53",
+            "127.0.0.1; true",
+            "fe80::1%lo",
+        ] {
+            options.endpoint = Some(CaptureEndpoint {
+                address: address.into(),
+                ..endpoint.clone()
+            });
+            assert!(
+                options.validate().is_err(),
+                "accepted invalid endpoint address"
+            );
+        }
+        options.endpoint = Some(CaptureEndpoint {
+            address: "::1".into(),
+            ..endpoint.clone()
+        });
+        assert!(options.validate().is_ok());
+        options.endpoint.as_mut().unwrap().port = 0;
+        assert!(options.validate().is_err());
+        options.endpoint = Some(endpoint);
+        options.socket_inode = Some("42".into());
         assert!(options.validate().is_err());
     }
 
