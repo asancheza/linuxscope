@@ -1,0 +1,481 @@
+"use strict";
+
+const $ = (id) => document.getElementById(id);
+const all = (selector) => [...document.querySelectorAll(selector)];
+const demo = document.documentElement.dataset.source === "demo"
+  || new URLSearchParams(location.search).get("demo") === "1";
+const views = {
+  overview: ["Overview", "System overview", "Understand what's running. Follow the resources. Find the why."],
+  processes: ["Processes", "Processes & threads", "Start with a process. Explore what it owns and what it shares."],
+  descriptors: ["File descriptors", "File descriptors", "A process-local handle. A window into the kernel."],
+  graph: ["Resource graph", "Follow the references", "From a process to its descriptor table and observed targets."],
+  sockets: ["Sockets", "Network, through a process", "Match process descriptors with TCP, UDP and Unix socket entries."],
+  learn: ["Linux internals", "The operating system, made visible", "Build the mental model behind the commands you already use."],
+  lab: ["FD playground", "Small operations. Shared state.", "Explore open, dup, fork and unlink in a controlled browser simulation."],
+};
+const state = {
+  view: "overview", pid: demo ? window.LinuxScopeDemo.defaultPid : null,
+  snapshot: null, busy: false, version: 0, focusedIndex: 0,
+};
+const text = (id, value) => { $(id).textContent = String(value); };
+const number = (value) => value.toLocaleString("en-US");
+const gib = (value) => (value / 1073741824).toFixed(1);
+let toastTimeout;
+
+function el(tag, className, content) {
+  const element = document.createElement(tag);
+  if (className) element.className = className;
+  if (content != null) element.textContent = String(content);
+  return element;
+}
+
+function icon(name, small = false) {
+  const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+  svg.setAttribute("class", small ? "icon small" : "icon");
+  svg.setAttribute("aria-hidden", "true");
+  const use = document.createElementNS("http://www.w3.org/2000/svg", "use");
+  use.setAttribute("href", `#i-${name}`);
+  svg.append(use);
+  return svg;
+}
+
+function toast(message) {
+  clearTimeout(toastTimeout);
+  text("toast", message);
+  $("toast").hidden = false;
+  toastTimeout = setTimeout(() => { $("toast").hidden = true; }, 3500);
+}
+
+function cell(row, value, className) {
+  const td = el("td", className, value ?? "-");
+  row.append(td);
+  return td;
+}
+
+function badge(value) {
+  const labels = { R: "Running", S: "Sleeping", D: "I/O wait", Z: "Zombie", T: "Stopped", I: "Idle", t: "Tracing stop", X: "Dead" };
+  return el("span", `state-badge${["D", "Z", "T", "t"].includes(value) ? " attention" : value === "R" ? "" : " neutral"}`, labels[value] ?? value);
+}
+
+function setView(view) {
+  if (!Object.hasOwn(views, view)) return;
+  state.view = view;
+  all(".nav-item").forEach((button) => {
+    const active = button.dataset.view === view;
+    button.classList.toggle("active", active);
+    if (active) button.setAttribute("aria-current", "page");
+    else button.removeAttribute("aria-current");
+  });
+  const [label, title, subtitle] = views[view];
+  text("breadcrumb-view", label);
+  text("page-title", title);
+  text("subtitle", subtitle);
+  const educational = view === "learn" || view === "lab";
+  text("eyebrow", educational ? "UNDERSTAND LINUX" : "LINUX WORKSPACE");
+  $("stats").hidden = educational;
+  $("context-toolbar").hidden = !["descriptors", "graph", "sockets"].includes(view);
+  $("process-view").hidden = !["overview", "processes"].includes(view);
+  $("descriptor-view").hidden = view !== "descriptors";
+  $("graph-view").hidden = view !== "graph";
+  $("socket-view").hidden = view !== "sockets";
+  $("learn-view").hidden = view !== "learn";
+  $("lab-view").hidden = view !== "lab";
+  $("overview-insight").hidden = view !== "overview";
+  $("warnings-panel").hidden = educational;
+  $("refresh").hidden = educational;
+  $("open-lab").hidden = view === "lab";
+  document.body.classList.remove("menu-open");
+  $("menu-toggle").setAttribute("aria-expanded", "false");
+}
+
+function selectProcess(pid) {
+  state.pid = pid;
+  state.version++;
+  $("inspector-content").hidden = true;
+  $("inspector-empty").hidden = false;
+  renderProcesses();
+  renderDetails(null);
+  refresh();
+}
+
+function visibleProcesses() {
+  const query = $("filter").value.trim().toLowerCase();
+  return (state.snapshot?.processes ?? []).filter((p) => `${p.name} ${p.pid} ${p.parent_pid}`.toLowerCase().includes(query));
+}
+
+function renderProcesses() {
+  const processes = visibleProcesses();
+  text("process-count", state.snapshot?.processes.length ?? 0);
+  text("shown-count", `${processes.length} process${processes.length === 1 ? "" : "es"} in view`);
+  $("process-rows").replaceChildren();
+  $("process-empty").hidden = processes.length > 0;
+  for (const [index, process] of processes.entries()) {
+    const row = el("tr", `process-row${state.pid === process.pid ? " selected" : ""}`);
+    row.tabIndex = 0;
+    row.setAttribute("aria-label", `Inspect ${process.name}, PID ${process.pid}`);
+    row.setAttribute("aria-selected", String(state.pid === process.pid));
+    row.addEventListener("click", () => selectProcess(process.pid));
+    row.addEventListener("focus", () => { state.focusedIndex = index; });
+    row.addEventListener("keydown", (event) => {
+      if (event.key === "Enter" || event.key === " ") {
+        event.preventDefault();
+        selectProcess(process.pid);
+      }
+    });
+    const name = el("div", "process-name");
+    const mark = el("span", "process-icon");
+    mark.append(icon(process.name.includes("nginx") ? "network" : "terminal"));
+    const label = el("div");
+    label.append(el("strong", "", process.name), el("small", "", `PID ${process.pid}`));
+    name.append(mark, label);
+    cell(row, "").append(name);
+    cell(row, "").append(badge(process.state));
+    cell(row, `${(process.rss_bytes / 1048576).toFixed(1)} MiB`, "mono");
+    cell(row, process.fd_count == null ? "N/A" : number(process.fd_count), "mono");
+    cell(row, "", "row-inspect").append(icon("chevron"));
+    $("process-rows").append(row);
+  }
+}
+
+async function copyCommand(command) {
+  if (!navigator.clipboard) { toast("Clipboard unavailable; select and copy the command text."); return; }
+  try {
+    await navigator.clipboard.writeText(command);
+    toast("Command copied. Nothing was executed.");
+  } catch (error) {
+    toast(`Could not copy: ${error.message}`);
+  }
+}
+
+function renderInspector(detail) {
+  $("inspector-content").hidden = !detail;
+  $("inspector-empty").hidden = Boolean(detail);
+  if (!detail) return;
+  const process = detail.process;
+  text("detail-name", process.name);
+  $("detail-state").replaceWith(Object.assign(badge(process.state), { id: "detail-state" }));
+  $("process-meta").replaceChildren();
+  for (const [name, value] of [
+    ["PID", process.pid], ["Parent", process.parent_pid], ["Threads", process.threads],
+    ["RSS", `${(process.rss_bytes / 1048576).toFixed(1)} MiB`],
+    ["FD soft limit", detail.fd_soft_limit ?? "Unavailable"],
+    ["Executable", detail.executable ?? "Unavailable"],
+  ]) $("process-meta").append(el("dt", "", name), el("dd", "", value));
+  text("detail-fds", detail.descriptors.length);
+  text("detail-sockets", detail.sockets.length);
+  $("quick-commands").replaceChildren();
+  for (const command of [`ls -l /proc/${process.pid}/fd`, `cat /proc/${process.pid}/limits`, `lsof -p ${process.pid}`]) {
+    const item = el("div", "command");
+    const button = el("button", "copy-button", "Copy");
+    button.type = "button";
+    button.setAttribute("aria-label", `Copy ${command}`);
+    button.addEventListener("click", () => copyCommand(command));
+    item.append(el("code", "", command), button);
+    $("quick-commands").append(item);
+  }
+  const unlinked = detail.descriptors.filter((fd) => fd.kind === "file" && fd.unlinked);
+  const targets = new Set(unlinked.map((fd) => `${fd.device}:${fd.inode}`));
+  $("unlinked-note").hidden = targets.size === 0;
+  text("unlinked-text", `${targets.size} unlinked file target${targets.size === 1 ? "" : "s"} still referenced by ${unlinked.length} FD${unlinked.length === 1 ? "" : "s"}. Open references can retain file data.`);
+}
+
+function renderDetails(detail) {
+  renderInspector(detail);
+  all(".selection-empty").forEach((empty) => { empty.hidden = Boolean(detail); });
+  $("descriptor-rows").replaceChildren();
+  $("socket-rows").replaceChildren();
+  $("resource-graph").replaceChildren();
+  text("descriptor-count", detail?.descriptors.length ?? 0);
+  text("socket-count", detail?.sockets.length ?? 0);
+  if (!detail) return;
+  for (const fd of detail.descriptors) {
+    const row = el("tr");
+    cell(row, fd.fd);
+    cell(row, fd.kind);
+    const target = cell(row, fd.target, "target");
+    if (fd.unlinked && fd.kind === "file") target.append(el("span", "unlinked-tag", "unlinked"));
+    cell(row, `${fd.device ?? "?"} : ${fd.inode ?? "?"}`);
+    cell(row, fd.position ?? "?");
+    cell(row, `${fd.flags_octal ?? "?"} / ${fd.mount_id ?? "?"}`);
+    $("descriptor-rows").append(row);
+  }
+  for (const socket of detail.sockets) {
+    const row = el("tr");
+    [socket.fd, socket.protocol, socket.local, socket.remote].forEach((v) => cell(row, v));
+    const label = el("span", `state-badge${socket.state === "LISTEN" ? "" : " neutral"}`, socket.state);
+    cell(row, "").append(label);
+    $("socket-rows").append(row);
+  }
+  if (!detail.sockets.length) cell($("socket-rows").appendChild(el("tr")), "No matched sockets in the readable namespace tables.").colSpan = 5;
+  const header = el("div", "graph-header");
+  header.append(icon("process"), el("span", "", `${detail.process.name} / PID ${detail.process.pid}`));
+  const branches = el("div", "target-graph");
+  const graph = detail.graph;
+  const nodes = new Map(graph.nodes.map((node) => [node.id, node]));
+  for (const node of graph.nodes.filter((n) => n.kind !== "descriptor" && n.kind !== "process")) {
+    const branch = el("div", "target-branch");
+    const fds = el("div", "graph-fds");
+    graph.edges.filter((edge) => edge.to === node.id).forEach((edge) => fds.append(el("span", "fd-chip", nodes.get(edge.from)?.label ?? "Unknown FD")));
+    const arrow = el("span", "graph-arrow");
+    arrow.append(icon("arrow", true));
+    const target = el("div", "target-node");
+    target.append(el("strong", "", node.label), el("small", "", `${node.kind} / observed target, not OFD identity`));
+    branch.append(fds, arrow, target);
+    branches.append(branch);
+  }
+  $("resource-graph").append(header, branches);
+}
+
+function renderSnapshot(snapshot) {
+  state.snapshot = snapshot;
+  const system = snapshot.system;
+  text("workspace-host", system.hostname);
+  text("stat-processes", snapshot.processes.length);
+  const readable = snapshot.processes.filter((p) => p.fd_count != null);
+  text("stat-fds", number(readable.reduce((total, p) => total + p.fd_count, 0)));
+  text("fds-note", `${readable.length} / ${snapshot.processes.length} processes readable`);
+  const used = Math.max(0, system.memory_total_bytes - system.memory_available_bytes);
+  text("stat-memory", `${gib(used)} GiB`);
+  text("memory-note", `of ${gib(system.memory_total_bytes)} GiB / total minus available`);
+  $("memory-bar").value = system.memory_total_bytes ? used / system.memory_total_bytes * 100 : 0;
+  text("stat-load", system.load_average[0].toFixed(2));
+  text("load-note", `${system.load_average.map((n) => n.toFixed(2)).join(" / ")}  (1 / 5 / 15m)`);
+  text("processes-note", demo ? "Fixed illustrative process inventory" : `Kernel ${system.kernel}`);
+  $("pid-select").replaceChildren(el("option", "", "Select a process"));
+  $("pid-select").firstChild.value = "";
+  for (const process of snapshot.processes) {
+    const option = el("option", "", `${process.name} / ${process.pid}`);
+    option.value = String(process.pid);
+    $("pid-select").append(option);
+  }
+  $("pid-select").value = state.pid == null ? "" : String(state.pid);
+  renderProcesses();
+  renderDetails(snapshot.selected);
+  const warnings = [...snapshot.warnings, ...(snapshot.selected?.warnings ?? [])];
+  text("warning-count", warnings.length);
+  text("warnings", warnings.join("\n") || (demo ? "Demo fixtures have no collection failures. Real procfs access may be partial or denied." : "No collection warnings in this sample. Observations are not atomic."));
+  text("status", demo ? "Demo dataset / not connected to a host" : `Collected ${new Date(snapshot.captured_unix_ms).toLocaleTimeString()} / auto-refresh 3s`);
+  text("mode-badge", demo ? "DEMO DATA" : "LOCAL / LIVE");
+  $("mode-badge").className = `mode-badge ${demo ? "demo" : "live"}`;
+  $("connection-dot").className = `connection-dot ${demo ? "demo" : "connected"}`;
+}
+
+async function refresh() {
+  if (state.busy) return;
+  state.busy = true;
+  const version = state.version;
+  const pid = state.pid;
+  try {
+    let snapshot;
+    if (demo) {
+      snapshot = window.LinuxScopeDemo.snapshot(pid);
+    } else {
+      const response = await fetch(`./api/snapshot${pid == null ? "" : `?pid=${pid}`}`, { cache: "no-store" });
+      const data = await response.json();
+      if (!response.ok) throw new Error(data.error ?? `HTTP ${response.status}`);
+      snapshot = data;
+    }
+    if (version !== state.version) return;
+    $("error").hidden = true;
+    renderSnapshot(snapshot);
+  } catch (error) {
+    if (version !== state.version) return;
+    $("error").hidden = false;
+    text("error-text", `Collection unavailable${state.snapshot ? "; the last successful metrics may be stale" : ""}.\n${error.message}`);
+    text("status", "Collector unavailable / no new observations");
+    text("mode-badge", "NOT CONNECTED");
+    $("mode-badge").className = "mode-badge";
+    $("connection-dot").className = "connection-dot";
+    renderDetails(null);
+  } finally {
+    state.busy = false;
+    if (version !== state.version) refresh();
+  }
+}
+
+let labState;
+function resetLab() {
+  labState = {
+    fds: [{ process: "Parent", fd: 3, ofd: "A" }],
+    ofds: { A: { offset: 0 } }, linked: true, child: false,
+    log: ["open('demo.txt', O_RDWR) returned FD 3 and created OFD A."],
+  };
+  renderLab();
+}
+
+function operate(operation) {
+  const s = labState;
+  const parent = (fd) => s.fds.find((entry) => entry.process === "Parent" && entry.fd === fd);
+  let message;
+  if (operation === "dup" && parent(3) && !parent(4)) {
+    s.fds.push({ process: "Parent", fd: 4, ofd: parent(3).ofd });
+    message = "dup(3) returned FD 4. Both descriptors reference the same OFD.";
+  } else if (operation === "open" && s.linked && !parent(5)) {
+    s.ofds.B = { offset: 0 };
+    s.fds.push({ process: "Parent", fd: 5, ofd: "B" });
+    message = "A second open() returned FD 5. New OFD B, independent offset, same inode.";
+  } else if (operation === "fork" && !s.child) {
+    s.child = true;
+    s.fds.push(...s.fds.filter((entry) => entry.process === "Parent").map((entry) => ({ ...entry, process: "Child" })));
+    message = "fork() copied the parent's descriptor references into the child. OFDs are shared.";
+  } else if (operation === "read" && parent(4)) {
+    const ofd = s.ofds[parent(4).ofd];
+    if (ofd.offset < 10) {
+      const byte = "ABCDEFGHIJ"[ofd.offset];
+      ofd.offset++;
+      message = `read(4, 1) returned '${byte}'. Every descriptor sharing this OFD now sees offset ${ofd.offset}.`;
+    } else message = "read(4, 1) returned 0: end of the ten-byte file.";
+  } else if (operation === "unlink" && s.linked) {
+    s.linked = false;
+    message = "unlink('demo.txt') removed its only directory entry. Open references are unchanged.";
+  } else if (operation === "close" && parent(3)) {
+    s.fds = s.fds.filter((entry) => !(entry.process === "Parent" && entry.fd === 3));
+    message = "close(3) removed only the parent's FD 3. Other references, if any, remain.";
+  } else if (operation === "close-all" && s.fds.length) {
+    s.fds = [];
+    message = "Closed every FD in both simulated processes. Their OFDs have no remaining references.";
+  } else return;
+  for (const id of Object.keys(s.ofds)) {
+    if (!s.fds.some((entry) => entry.ofd === id)) delete s.ofds[id];
+  }
+  s.log.unshift(message);
+  s.log = s.log.slice(0, 6);
+  renderLab();
+}
+
+function renderLab() {
+  const s = labState;
+  const diagram = $("lab-diagram");
+  diagram.replaceChildren();
+  const columns = ["PROCESS / DESCRIPTOR TABLE", "KERNEL / OPEN FILE DESCRIPTIONS", "FILESYSTEM / INODE"].map((title) => {
+    const column = el("div", "lab-column");
+    column.append(el("span", "section-label", title));
+    diagram.append(column);
+    return column;
+  });
+  for (const name of s.child ? ["Parent", "Child"] : ["Parent"]) {
+    const node = el("article", "lab-node");
+    node.append(el("h3", "", name));
+    const fds = s.fds.filter((entry) => entry.process === name);
+    for (const fd of fds) {
+      const line = el("div", "lab-fd");
+      line.append(el("span", "", `FD ${fd.fd}`), el("span", "", `OFD ${fd.ofd} ->`));
+      node.append(line);
+    }
+    if (!fds.length) node.append(el("p", "", "No open descriptors in this model."));
+    columns[0].append(node);
+  }
+  for (const [id, ofd] of Object.entries(s.ofds)) {
+    const node = el("article", "lab-node ofd");
+    node.append(el("h3", "", `Open file description ${id}`), el("p", "", `offset: ${ofd.offset}`),
+      el("p", "", "status flags: O_RDWR"), el("p", "", `${s.fds.filter((entry) => entry.ofd === id).length} descriptor reference(s)`));
+    columns[1].append(node);
+  }
+  if (!Object.keys(s.ofds).length) columns[1].append(el("p", "subtle", "No OFDs remain in this model."));
+  const retained = s.linked || s.fds.length > 0;
+  const inode = el("article", `lab-node inode${retained ? "" : " released"}`);
+  inode.append(el("h3", "", retained ? "Inode 8421 / device 8:1" : "Inode released in this model"),
+    el("p", "", `directory links: ${s.linked ? 1 : 0}`),
+    el("p", "", s.linked ? "path: demo.txt" : "path: removed by unlink()"),
+    el("p", "", retained ? "data: ABCDEFGHIJ (10 bytes)" : "No links or open references remain."));
+  columns[2].append(inode);
+  $("lab-log").replaceChildren(...s.log.map((line) => el("li", "", line)));
+  const parent = (fd) => s.fds.some((entry) => entry.process === "Parent" && entry.fd === fd);
+  const enabled = {
+    dup: parent(3) && !parent(4), open: s.linked && !parent(5), fork: !s.child,
+    read: parent(4), unlink: s.linked, close: parent(3), "close-all": s.fds.length > 0,
+  };
+  all("[data-operation]").forEach((button) => { button.disabled = !enabled[button.dataset.operation]; });
+}
+
+function renderCommands() {
+  const query = $("command-filter").value.toLowerCase();
+  $("command-results").replaceChildren();
+  for (const [index, [view, [label]]] of Object.entries(views).entries()) {
+    if (!label.toLowerCase().includes(query)) continue;
+    const button = el("button", "command-result");
+    button.append(el("span", "", label), el("kbd", "", index + 1));
+    button.addEventListener("click", () => { $("command-dialog").close(); setView(view); });
+    $("command-results").append(button);
+  }
+  if (!$("command-results").children.length) $("command-results").append(el("p", "subtle", "No matching sections."));
+}
+
+function openSearch() {
+  $("command-filter").value = "";
+  renderCommands();
+  $("command-dialog").showModal();
+  $("command-filter").focus();
+}
+
+all("[data-view]").forEach((button) => button.addEventListener("click", () => setView(button.dataset.view)));
+all("[data-operation]").forEach((button) => button.addEventListener("click", () => operate(button.dataset.operation)));
+$("filter").addEventListener("input", renderProcesses);
+$("pid-select").addEventListener("change", () => selectProcess($("pid-select").value ? Number($("pid-select").value) : null));
+$("refresh").addEventListener("click", () => { refresh(); if (demo) toast("Fixed demo dataset refreshed; no host was contacted."); });
+$("open-lab").addEventListener("click", () => setView("lab"));
+$("lab-reset").addEventListener("click", resetLab);
+$("open-search").addEventListener("click", openSearch);
+$("command-filter").addEventListener("input", renderCommands);
+$("command-filter").addEventListener("keydown", (event) => {
+  if (event.key === "Enter") { event.preventDefault(); $("command-results").querySelector("button")?.click(); }
+  if (event.key === "ArrowDown") { event.preventDefault(); $("command-results").querySelector("button")?.focus(); }
+});
+$("command-close").addEventListener("click", () => $("command-dialog").close());
+$("shortcuts").addEventListener("click", () => $("shortcut-dialog").showModal());
+$("shortcut-close").addEventListener("click", () => $("shortcut-dialog").close());
+$("theme-toggle").addEventListener("click", () => {
+  const light = document.documentElement.dataset.theme !== "light";
+  document.documentElement.dataset.theme = light ? "light" : "dark";
+  $("theme-toggle").setAttribute("aria-label", light ? "Switch to dark theme" : "Switch to light theme");
+});
+$("menu-toggle").addEventListener("click", () => {
+  const open = document.body.classList.toggle("menu-open");
+  $("menu-toggle").setAttribute("aria-expanded", String(open));
+});
+$("menu-backdrop").addEventListener("click", () => {
+  document.body.classList.remove("menu-open");
+  $("menu-toggle").setAttribute("aria-expanded", "false");
+});
+document.addEventListener("keydown", (event) => {
+  if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "k") {
+    event.preventDefault();
+    if ($("command-dialog").open) $("command-dialog").close();
+    else if (!$("shortcut-dialog").open) openSearch();
+    return;
+  }
+  if (document.querySelector("dialog[open]") || event.target.matches("input, select, textarea, button, a")) return;
+  if (event.key >= "1" && event.key <= "7") setView(Object.keys(views)[Number(event.key) - 1]);
+  else if (event.key === "/") { event.preventDefault(); setView("processes"); $("filter").focus(); }
+  else if (event.key.toLowerCase() === "r") refresh();
+  else if (event.key === "?") $("shortcut-dialog").showModal();
+  else if (["ArrowDown", "ArrowUp"].includes(event.key) && ["overview", "processes"].includes(state.view)) {
+    event.preventDefault();
+    const rows = all(".process-row");
+    state.focusedIndex = Math.max(0, Math.min(rows.length - 1, state.focusedIndex + (event.key === "ArrowDown" ? 1 : -1)));
+    rows[state.focusedIndex]?.focus();
+  }
+});
+
+async function loadExplanation() {
+  if (demo) { text("explanation", window.LinuxScopeDemo.explanation); return; }
+  try {
+    const response = await fetch("./api/explain");
+    if (!response.ok) throw new Error(`HTTP ${response.status}`);
+    text("explanation", (await response.json()).text);
+  } catch (error) {
+    text("explanation", `Unable to load the full explanation: ${error.message}`);
+  }
+}
+
+$("demo-notice").hidden = !demo;
+if (demo) {
+  text("workspace-context", "Illustrative dataset");
+  text("sidebar-mode", "Demo only. No host access.");
+  text("footer-source", "Static demo / Rust collector available locally");
+}
+resetLab();
+setView("overview");
+loadExplanation();
+refresh();
+if (!demo) setInterval(refresh, 3000);
