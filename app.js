@@ -83,7 +83,7 @@ function setView(view) {
   $("overview-insight").hidden = view !== "overview";
   $("warnings-panel").hidden = educational;
   $("refresh").hidden = educational;
-  $("open-lab").hidden = view === "lab";
+  $("open-graph").hidden = educational || view === "graph";
   document.body.classList.remove("menu-open");
   $("menu-toggle").setAttribute("aria-expanded", "false");
 }
@@ -296,9 +296,9 @@ async function refresh() {
 let labState;
 function resetLab() {
   labState = {
-    fds: [{ process: "Parent", fd: 3, ofd: "A" }],
-    ofds: { A: { offset: 0 } }, linked: true, child: false,
-    log: ["open('demo.txt', O_RDWR) returned FD 3 and created OFD A."],
+    fds: [{ process: "Parent", fd: 3, ofd: "1" }],
+    ofds: { 1: { offset: 0 } }, linked: true, child: false, nextOfd: 2,
+    log: ["open('demo.txt', O_RDWR) returned FD 3 and created OFD 1. FDs 0-2 are reserved and omitted."],
   };
   renderLab();
 }
@@ -306,14 +306,23 @@ function resetLab() {
 function operate(operation) {
   const s = labState;
   const parent = (fd) => s.fds.find((entry) => entry.process === "Parent" && entry.fd === fd);
+  const parentCount = s.fds.filter((entry) => entry.process === "Parent").length;
+  const nextFd = () => {
+    let fd = 3;
+    while (parent(fd)) fd++;
+    return fd;
+  };
   let message;
-  if (operation === "dup" && parent(3) && !parent(4)) {
-    s.fds.push({ process: "Parent", fd: 4, ofd: parent(3).ofd });
-    message = "dup(3) returned FD 4. Both descriptors reference the same OFD.";
-  } else if (operation === "open" && s.linked && !parent(5)) {
-    s.ofds.B = { offset: 0 };
-    s.fds.push({ process: "Parent", fd: 5, ofd: "B" });
-    message = "A second open() returned FD 5. New OFD B, independent offset, same inode.";
+  if (operation === "dup" && parent(3) && parentCount < 8) {
+    const fd = nextFd();
+    s.fds.push({ process: "Parent", fd, ofd: parent(3).ofd });
+    message = `dup(3) returned the lowest available FD, ${fd}. Both descriptors reference the same OFD.`;
+  } else if (operation === "open" && s.linked && parentCount < 8) {
+    const id = String(s.nextOfd++);
+    const fd = nextFd();
+    s.ofds[id] = { offset: 0 };
+    s.fds.push({ process: "Parent", fd, ofd: id });
+    message = `A separate open() returned FD ${fd}. New OFD ${id}, independent offset, same inode.`;
   } else if (operation === "fork" && !s.child) {
     s.child = true;
     s.fds.push(...s.fds.filter((entry) => entry.process === "Parent").map((entry) => ({ ...entry, process: "Child" })));
@@ -381,8 +390,9 @@ function renderLab() {
   columns[2].append(inode);
   $("lab-log").replaceChildren(...s.log.map((line) => el("li", "", line)));
   const parent = (fd) => s.fds.some((entry) => entry.process === "Parent" && entry.fd === fd);
+  const parentCount = s.fds.filter((entry) => entry.process === "Parent").length;
   const enabled = {
-    dup: parent(3) && !parent(4), open: s.linked && !parent(5), fork: !s.child,
+    dup: parent(3) && parentCount < 8, open: s.linked && parentCount < 8, fork: !s.child,
     read: parent(4), unlink: s.linked, close: parent(3), "close-all": s.fds.length > 0,
   };
   all("[data-operation]").forEach((button) => { button.disabled = !enabled[button.dataset.operation]; });
@@ -413,7 +423,7 @@ all("[data-operation]").forEach((button) => button.addEventListener("click", () 
 $("filter").addEventListener("input", renderProcesses);
 $("pid-select").addEventListener("change", () => selectProcess($("pid-select").value ? Number($("pid-select").value) : null));
 $("refresh").addEventListener("click", () => { refresh(); if (demo) toast("Fixed demo dataset refreshed; no host was contacted."); });
-$("open-lab").addEventListener("click", () => setView("lab"));
+$("open-graph").addEventListener("click", () => setView("graph"));
 $("lab-reset").addEventListener("click", resetLab);
 $("open-search").addEventListener("click", openSearch);
 $("command-filter").addEventListener("input", renderCommands);
@@ -475,7 +485,8 @@ if (demo) {
   text("footer-source", "Static demo / Rust collector available locally");
 }
 resetLab();
-setView("overview");
+const initialView = new URLSearchParams(location.search).get("view");
+setView(initialView && Object.hasOwn(views, initialView) ? initialView : "overview");
 loadExplanation();
 refresh();
 if (!demo) setInterval(refresh, 3000);
