@@ -15,22 +15,232 @@ const views = {
   threads: ["Threads & CPU", "Working, waiting, or competing?", "Inspect logical CPU activity and follow individual threads through the scheduler."],
   binary: ["Binary & ELF", "From ELF to execution", "Inspect loader segments, sections and declared dependencies. Start a real debugger from your terminal."],
   memory: ["Memory Explorer", "Where does the memory go?", "Separate virtual address space, resident pages and shared memory. Expand the mappings."],
-  disk: ["Storage Explorer", "Space, inodes, or I/O?", "Inspect filesystems and sampled block-device activity without recursively scanning your disk."],
+  disk: ["Storage Explorer", "Space, inodes, or I/O?", "Inspect filesystems and process I/O. Browse a configured root; scan metadata only when explicitly requested."],
+  traffic: ["Traffic / packets", "Traffic Inspector: actual packets", "Start explicitly. Inspect protocol layers. Freeze and export bounded evidence."],
+  trace: ["Timeline / Trace", "Across the user / kernel boundary", "Attach explicitly to selected threads; inspect syscall chronology or measured perf counters."],
+  resolver: ["Resolver / DNS", "From naming policy to wire evidence", "Inspect the selected process's NSS, hosts and resolver configuration without issuing a DNS query."],
+  boot: ["Boot → services", "From boot evidence to a running process", "Separate firmware/GRUB gaps from current-kernel, namespace PID1 and available service evidence."],
 };
+const viewKeys = { overview: "1", processes: "2", descriptors: "3", graph: "4", sockets: "5", learn: "6", lab: "7", threads: "8", binary: "9", memory: "M", disk: "D", traffic: "N", trace: "T", resolver: "L", boot: "B" };
 const resourcePanels = {
   threads: { endpoint: "cpu", render: renderCpu, error: "cpu-error" },
   binary: { endpoint: "binary", render: renderBinary, error: "binary-error", needsPid: true },
   memory: { endpoint: "memory", render: renderMemory, error: "memory-error" },
   disk: { endpoint: "storage", render: renderStorage, error: "storage-error", systemOnly: true },
+  resolver: { endpoint: "resolver", render: renderResolver, error: "resolver-error", needsPid: true, identityQuery: true },
 };
 const state = {
   view: "overview", pid: demo ? window.LinuxScopeDemo.defaultPid : null,
+  startTicks: demo ? String(window.LinuxScopeDemo.snapshot(window.LinuxScopeDemo.defaultPid).selected.process.start_ticks) : null,
+  selectionInvalid: false,
   snapshot: null, busy: false, version: 0, focusedIndex: 0,
 };
 const text = (id, value) => { $(id).textContent = String(value); };
 const number = (value) => value.toLocaleString("en-US");
 const gib = (value) => (value / 1073741824).toFixed(1);
 let toastTimeout;
+const sessions = { traffic: null, trace: null };
+const sessionBusy = new Set();
+
+function renderEvidence(container, value) {
+  container.replaceChildren();
+  if (value == null) { container.append(el("p", "subtle", "Unavailable / not collected")); return; }
+  const append = (parent, name, item) => {
+    if (item != null && typeof item === "object") {
+      const details = el("details", "evidence");
+      details.append(el("summary", "", `${name}${Array.isArray(item) ? ` (${item.length})` : ""}`));
+      const content = el("div", "evidence-content");
+      for (const [key, child] of Object.entries(item)) append(content, key, child);
+      details.append(content);
+      parent.append(details);
+    } else {
+      const line = el("div", "evidence-line");
+      line.append(el("strong", "", name.replaceAll("_", " ")), el("span", "mono", item == null ? "Unavailable" : String(item)));
+      parent.append(line);
+    }
+  };
+  for (const [key, item] of Object.entries(value)) append(container, key, item);
+}
+
+async function api(path, body) {
+  if (demo) throw new Error("Live API requests are disabled in the illustrative demo.");
+  const response = await fetch(`./api/${path}`, body === undefined ? { cache: "no-store" } : {
+    method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),
+  });
+  const data = await response.json();
+  if (!response.ok) throw new Error(data.error ?? `HTTP ${response.status}`);
+  return data;
+}
+
+function selectedIdentity() {
+  const process = state.snapshot?.selected?.process ?? state.snapshot?.processes.find((p) => p.pid === state.pid);
+  if (!process || process.pid !== state.pid) throw new Error("Select a currently observed process first.");
+  if (state.startTicks !== String(process.start_ticks)) throw new Error("The selected process lifetime ended or changed. Select the process again explicitly.");
+  return { pid: process.pid, start_ticks: state.startTicks };
+}
+
+function renderSession(kind, report) {
+  sessions[kind] = report;
+  const status = report?.status ?? report?.state ?? "Not started";
+  const attachment = kind === "trace" && report?.backend === "strace" && Array.isArray(report.attached_tids)
+    ? ` · attached ${report.attached_tids.length}/${report.target?.threads?.length ?? "?"} initial threads; Update session to confirm attachment before producing activity`
+    : "";
+  text(`${kind}-status`, `${demo ? "ILLUSTRATIVE SIMULATION / " : ""}${status}${attachment} · Session target remains fixed even when process selection changes.`);
+  const container = $(`${kind}-report`);
+  const { packets, events, timeline, ...metadata } = report ?? {};
+  renderEvidence(container, report == null ? null : metadata);
+  const identity = report?.identity ?? report?.target;
+  if (identity) container.prepend(el("p", "observation", `Session identity: ${JSON.stringify(identity)}`));
+  if (report?.scope === "namespace_endpoint") container.prepend(el("p", "observation", "NAMESPACE ENDPOINT / ANY process using this endpoint may appear. Selected PID is namespace/lifetime context only, NOT packet or DNS ownership."));
+  if (report?.stop_reason) container.prepend(el("p", "subtle", `Stop reason: ${report.stop_reason}`));
+  if (report?.stats) {
+    const stats = report.stats;
+    container.prepend(el("p", "cpu-summary", `${stats.retained_packets} packets · ${stats.retained_pcap_bytes} PCAP bytes · ${stats.truncated_packets} truncated · kernel drops ${stats.kernel_dropped ?? "unavailable"} (before process correlation) · limit ${stats.limit_reached ? "reached" : "not reached"}`));
+  }
+  if (report?.limits) container.prepend(el("p", "cpu-summary", `Raw output ${report.limits.output_bytes} bytes · event limit ${report.limits.event_limit_reached ? "reached" : "not reached"} · output limit ${report.limits.output_limit_reached ? "reached" : "not reached"} · inspect diagnostics for missing/partial evidence`));
+  if (status === "failed") {
+    text(`${kind}-error`, report.error ?? report.diagnostics?.join("\n") ?? report.stop_reason ?? "Session failed; inspect evidence.");
+    $(`${kind}-error`).hidden = false;
+  }
+  if (kind === "traffic" && packets) {
+    container.append(el("h3", "", `${packets.length} retained packets · expand protocol layers`));
+    for (const packet of packets) {
+      const details = el("details", "evidence");
+      details.append(el("summary", "", `#${packet.index ?? "example"} +${packet.elapsed_us ?? "?"} µs · ${packet.direction ?? ""} · ${packet.wire_len ?? "?"} wire bytes · ${(packet.layers ?? []).map((layer) => layer.name).join(" / ")}`));
+      const layers = el("div", "evidence-content");
+      renderEvidence(layers, packet);
+      details.append(layers);
+      container.append(details);
+    }
+  }
+  if (kind === "trace" && events) {
+    container.append(el("h3", "", `${events.length} syscall events · entry / return boundaries`));
+    const table = el("table");
+    const head = el("tr");
+    ["TID", "USER → KERNEL (UNIX ns)", "SYSCALL", "KERNEL → USER (UNIX ns)", "RESULT / ERROR", "WALL ns"].forEach((value) => head.append(el("th", "", value)));
+    table.append(head);
+    for (const event of events.slice(0, 1000)) {
+      const row = el("tr");
+      [event.tid, event.entry_unix_ns ?? event.relative_seconds, event.syscall, event.return_unix_ns ?? "Pending / unavailable", event.result ?? event.return_value ?? "Pending / unavailable", event.duration_ns ?? event.duration_seconds ?? "Unavailable"].forEach((value) => cell(row, value, "mono"));
+      table.append(row);
+    }
+    const wrap = el("div", "table-wrap wide-table");
+    wrap.append(table); container.append(wrap);
+    const raw = el("div");
+    renderEvidence(raw, { timeline, events });
+    container.append(raw);
+  }
+}
+
+async function sessionAction(kind, action) {
+  if (sessionBusy.has(kind)) return;
+  sessionBusy.add(kind);
+  for (const control of ["start", "stop", "poll"]) $(`${kind}-${control}`).disabled = true;
+  $(`${kind}-error`).hidden = true;
+  try {
+    let body;
+    if (action === "start") {
+      const identity = selectedIdentity();
+      const duration_ms = Number($(`${kind}-duration`).value);
+      if (!Number.isInteger(duration_ms) || duration_ms < 100 || duration_ms > 30000) throw new Error("Duration must be 100–30000 ms.");
+      body = { ...identity, duration_ms };
+      if (kind === "traffic") {
+        body.socket_inode = $("traffic-inode").value.trim() || null;
+        if ($("traffic-scope").value === "namespace_endpoint") {
+          const port = Number($("traffic-endpoint-port").value);
+          if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error("Endpoint port must be 1–65535.");
+          body.endpoint = { address: $("traffic-endpoint-address").value.trim(), port, protocol: $("traffic-endpoint-protocol").value };
+          if (!body.endpoint.address) throw new Error("Choose a literal server IP for explicit namespace endpoint capture.");
+          body.socket_inode = null;
+        }
+      }
+      else {
+        body.backend = $("trace-backend").value;
+        const tids = $("trace-tids").value.trim();
+        if (tids && !/^\d+(?:\s*,\s*\d+)*$/.test(tids)) throw new Error("TIDs must be comma-separated positive integers.");
+        body.tids = tids ? tids.split(",").map(Number) : [];
+        if (body.tids.some((tid) => !Number.isSafeInteger(tid) || tid < 1)) throw new Error("Invalid TID.");
+      }
+    }
+    if (demo) {
+      if (action === "start" && sessions[kind]?.state === "running") throw new Error("Stop the illustrative session before starting another.");
+      if (action !== "start" && !sessions[kind]) throw new Error("Start an illustrative session first.");
+      const report = action === "start" ? illustrativeSession(kind, body) : structuredClone(sessions[kind]);
+      if (action === "stop") { report.state = "completed"; report.stop_reason = "Illustrative Stop pressed"; }
+      renderSession(kind, report);
+    } else renderSession(kind, await api(`${kind}${action === "poll" ? "" : `/${action}`}`, action === "poll" ? undefined : (body ?? {})));
+  } catch (error) {
+    text(`${kind}-error`, error.message);
+    $(`${kind}-error`).hidden = false;
+  } finally {
+    sessionBusy.delete(kind);
+    for (const control of ["start", "stop", "poll"]) $(`${kind}-${control}`).disabled = false;
+  }
+}
+
+function illustrativeSession(kind, options) {
+  const common = { state: "running", identity: { pid: options.pid, start_ticks: options.start_ticks }, note: "Illustrative browser simulation only. No capture, attachment or native counters.", options };
+  return kind === "traffic" ? { ...common, scope: options.endpoint ? "namespace_endpoint" : "initial_process_sockets",
+    correlation: options.endpoint ? "Illustrative namespace endpoint; ANY process may own the traffic." : "Example initial listener port; packets do not establish exclusive process ownership.",
+    packets: [{ index: 1, elapsed_us: 1000, wire_len: 96, captured_len: 96, direction: "outgoing (illustrative)", truncated: false,
+      correlation: options.endpoint ? "namespace_endpoint" : "initial_tuple", matched_socket_inodes: options.socket_inode ? [options.socket_inode] : [],
+      layers: [
+        { name: "ethernet", fields: { type: "IPv4 (illustrative)" } },
+        { name: "ipv4", fields: { source: "192.0.2.10", destination: options.endpoint?.address ?? "192.0.2.20" } },
+        { name: options.endpoint?.protocol === "udp" ? "udp" : "tcp", fields: { source_port: "51000", destination_port: String(options.endpoint?.port ?? 8080) } },
+        options.endpoint?.port === 53 ? { name: "dns", fields: { question: "example.test A (illustrative; no lookup issued)" } }
+          : { name: "http", fields: { request_line: "GET /example HTTP/1.1 (illustrative)" } },
+      ], payload_preview_hex: "", warnings: ["Illustrative packet, not actual bytes; no real PCAP exists."] }],
+    warnings: ["Shared sockets and new sockets are uncertain. No stream reassembly."],
+  } : { ...common,
+    events: options.backend === "strace" ? [
+      { tid: options.pid, relative_seconds: "0.001", syscall: "read", arguments: "3, ..., 64", return_value: "64", duration_seconds: "0.00002", boundary: "user → syscall → kernel → return → user (illustrative)" },
+      { tid: options.pid, relative_seconds: "0.003", syscall: "futex", arguments: "..., FUTEX_WAIT_PRIVATE, ...", return_value: "-1 EAGAIN", duration_seconds: "0.00001" },
+    ] : [], counters: options.backend === "perf_stat" ? { task_clock_ms: "12.5 (illustrative)", context_switches: "4 (illustrative)" } : null,
+    semantics: "Wall duration is not CPU time. Not a complete kernel execution trace.",
+  };
+}
+
+async function browseStorage(scan = false) {
+  if (sessionBusy.has("storage")) return;
+  sessionBusy.add("storage");
+  $("storage-browse").disabled = true;
+  $("storage-scan").disabled = true;
+  $("storage-browser-error").hidden = true;
+  try {
+    const path = $("storage-path").value || ".";
+    const report = demo ? { illustrative: true, path, partial: scan, note: "Illustrative fixture; no directory was accessed.", entries: [{ path: "example.log", kind: "file", apparent_bytes: "8192", allocated_bytes: "4096" }], warnings: scan ? ["Example partial scan: entry limit reached. Totals are lower bounds."] : [] }
+      : await api(`storage/${scan ? "scan" : `browse?path=${encodeURIComponent(path)}`}`, scan ? { path } : undefined);
+    const container = $(scan ? "storage-scan-result" : "storage-browser");
+    renderEvidence(container, report);
+    if (scan) container.prepend(el("p", report.partial ? "observation" : "subtle", report.partial
+      ? "Partial scan: totals are lower bounds. Inspect warnings and limits."
+      : "Bounded scan finished. Allocated bytes are not exclusive physical disk usage."));
+    if (!scan && report.entries) {
+      const listing = el("div", "storage-listing");
+      listing.append(el("h3", "", report.partial ? "Partial listing · inspect warnings" : "Directory entries"));
+      for (const entry of report.entries) {
+        const row = el("div", "evidence-line");
+        const label = entry.name ?? entry.path;
+        if (entry.metadata?.kind === "directory" && entry.relative_path != null) {
+          const button = el("button", "text-button", `${label}/`);
+          button.addEventListener("click", () => { $("storage-path").value = entry.relative_path; browseStorage(); });
+          row.append(button);
+        } else row.append(el("strong", "", label));
+        row.append(el("span", "mono", entry.error ?? `${entry.metadata?.kind ?? entry.kind} · apparent ${entry.metadata?.apparent_bytes ?? entry.apparent_bytes ?? "?"} B · allocated ${entry.metadata?.allocated_bytes ?? entry.allocated_bytes ?? "?"} B`));
+        listing.append(row);
+      }
+      container.prepend(listing);
+    }
+  } catch (error) {
+    text("storage-browser-error", error.message);
+    $("storage-browser-error").hidden = false;
+  } finally {
+    sessionBusy.delete("storage");
+    $("storage-browse").disabled = false;
+    $("storage-scan").disabled = false;
+  }
+}
 
 function el(tag, className, content) {
   const element = document.createElement(tag);
@@ -85,10 +295,10 @@ function setView(view) {
   const educational = view === "learn" || view === "lab";
   text("eyebrow", educational ? "UNDERSTAND LINUX" : "LINUX WORKSPACE");
   $("stats").hidden = educational;
-  $("context-toolbar").hidden = !["descriptors", "graph", "sockets", "threads", "binary", "memory"].includes(view);
+  $("context-toolbar").hidden = educational;
   text("context-note", view === "threads" ? "Logical CPUs are not necessarily physical cores"
     : view === "binary" ? "Static inspection, not a running debugger"
-    : view === "memory" ? "Virtual mappings; RSS/PSS rollup is process-wide"
+    : view === "memory" ? "Virtual mappings, process rollup and bounded per-region residency are separate observations"
     : "Observed targets; OFD sharing is unknown");
   $("process-view").hidden = !["overview", "processes"].includes(view);
   $("descriptor-view").hidden = view !== "descriptors";
@@ -100,6 +310,10 @@ function setView(view) {
   $("binary-view").hidden = view !== "binary";
   $("memory-view").hidden = view !== "memory";
   $("disk-view").hidden = view !== "disk";
+  $("traffic-view").hidden = view !== "traffic";
+  $("trace-view").hidden = view !== "trace";
+  $("resolver-view").hidden = view !== "resolver";
+  $("boot-view").hidden = view !== "boot";
   $("overview-insight").hidden = view !== "overview";
   $("warnings-panel").hidden = educational;
   $("refresh").hidden = educational;
@@ -112,6 +326,10 @@ function setView(view) {
 
 function selectProcess(pid) {
   state.pid = pid;
+  const process = state.snapshot?.processes.find((p) => p.pid === pid);
+  state.startTicks = process ? String(process.start_ticks) : null;
+  state.selectionInvalid = false;
+  $("traffic-inode").value = "";
   state.version++;
   $("inspector-content").hidden = true;
   $("inspector-empty").hidden = false;
@@ -121,6 +339,8 @@ function selectProcess(pid) {
   renderBinary(null);
   renderMemory(null);
   renderStorage(null);
+  renderResolver(null);
+  $("storage-process").replaceChildren();
   refresh();
 }
 
@@ -230,9 +450,20 @@ function renderDetails(detail) {
     [socket.fd, socket.protocol, socket.local, socket.remote].forEach((v) => cell(row, v));
     const label = el("span", `state-badge${socket.state === "LISTEN" ? "" : " neutral"}`, socket.state);
     cell(row, "").append(label);
+    const inspect = el("button", "text-button", "Inspect packets →");
+    inspect.disabled = !/^(tcp|udp)/i.test(socket.protocol);
+    inspect.title = inspect.disabled ? "Packet capture supports initially observed TCP/UDP sockets, not Unix sockets." : `Select socket inode ${socket.inode}; capture still requires explicit Start.`;
+    inspect.addEventListener("click", () => {
+      $("traffic-scope").value = "initial_process_sockets";
+      $("traffic-scope").dispatchEvent(new Event("change"));
+      $("traffic-inode").value = socket.inode;
+      setView("traffic");
+      $("traffic-start").focus();
+    });
+    cell(row, "").append(inspect);
     $("socket-rows").append(row);
   }
-  if (!detail.sockets.length) cell($("socket-rows").appendChild(el("tr")), "No matched sockets in the readable namespace tables.").colSpan = 5;
+  if (!detail.sockets.length) cell($("socket-rows").appendChild(el("tr")), "No matched sockets in the readable namespace tables.").colSpan = 6;
   const header = el("div", "graph-header");
   header.append(icon("process"), el("span", "", `${detail.process.name} / PID ${detail.process.pid}`));
   const branches = el("div", "target-graph");
@@ -309,16 +540,17 @@ async function refreshResource(pid, version) {
   if (panel.needsPid && pid == null) { panel.render(null); return; }
   const target = panel.systemOnly ? null : pid;
   try {
+    if (target != null && state.selectionInvalid) throw new Error("Selected process lifetime ended or changed; select it again explicitly.");
     let report;
     if (demo) report = window.LinuxScopeDemo[panel.endpoint](target);
     else {
-      const response = await fetch(`./api/${panel.endpoint}${target == null ? "" : `?pid=${target}`}`, { cache: "no-store" });
+      const identityQuery = panel.identityQuery ? `&start_ticks=${encodeURIComponent(state.startTicks)}` : "";
+      const response = await fetch(`./api/${panel.endpoint}${target == null ? "" : `?pid=${target}${identityQuery}`}`, { cache: "no-store" });
       report = await response.json();
       if (!response.ok) throw new Error(report.error ?? `HTTP ${response.status}`);
     }
     if (version !== state.version || state.view !== view) return;
-    const process = state.snapshot?.selected?.process ?? state.snapshot?.processes.find((p) => p.pid === pid);
-    if (target != null && report.process_start_ticks !== String(process?.start_ticks)) {
+    if (target != null && (report.process_start_ticks ?? report.context?.process.start_ticks) !== state.startTicks) {
       throw new Error("Process identity changed between observations; select it again.");
     }
     panel.render(report);
@@ -331,6 +563,46 @@ async function refreshResource(pid, version) {
     $(panel.error).hidden = false;
     text(panel.error, `Collection unavailable. ${error.message}`);
   }
+}
+
+function renderResolver(report) {
+  renderEvidence($("resolver-report"), report);
+  text("resolver-policy", report?.hosts_policy == null ? "NSS hosts policy unavailable; inspect warnings."
+    : `Configured hosts policy (NOT observed execution): ${report.hosts_policy.map((rule) => `${rule.service} ${rule.actions.join(" ")}`).join(" → ")}`);
+}
+
+async function loadBoot() {
+  $("boot-error").hidden = true;
+  $("boot-load").disabled = true;
+  try {
+    const unit = $("boot-unit").value.trim();
+    const report = demo ? window.LinuxScopeDemo.boot(unit || null)
+      : await api(`boot${unit ? `?unit=${encodeURIComponent(unit)}` : ""}`);
+    const { stages, ...metadata } = report;
+    renderEvidence($("boot-report"), metadata);
+    text("boot-scope", report.scope);
+    $("boot-stages").replaceChildren();
+    for (const stage of stages) {
+      const card = el("article", "reading-card");
+      card.append(el("h3", "", `${stage.stage} · ${stage.availability}`), el("p", "", stage.detail), el("small", "mono", stage.sources.join(", ") || "No observed source"));
+      $("boot-stages").append(card);
+    }
+    if (report.selected_unit?.main_process_cgroup_verified && report.selected_unit.main_process) {
+      const process = report.selected_unit.main_process;
+      const button = el("button", "button", `Inspect service PID ${process.pid}`);
+      button.addEventListener("click", () => {
+        const observed = state.snapshot?.processes.find((entry) => entry.pid === process.pid);
+        if (!observed || String(observed.start_ticks) !== String(process.start_ticks)) {
+          toast("Service process lifetime is no longer in the current inventory; refresh and reload service evidence."); return;
+        }
+        selectProcess(process.pid); setView("processes");
+      });
+      $("boot-report").prepend(button);
+    }
+  } catch (error) {
+    $("boot-error").hidden = false;
+    text("boot-error", error.message);
+  } finally { $("boot-load").disabled = false; }
 }
 
 function renderBinary(report) {
@@ -372,6 +644,10 @@ function renderMemory(report) {
   populate("memory-host", report?.host_bytes);
   populate("memory-status", report?.process_bytes);
   populate("memory-rollup", report?.rollup_bytes);
+  for (const [id, value] of [
+    ["memory-pressure", report?.pressure], ["memory-cgroup", report?.cgroup],
+    ["memory-faults", report?.fault_rates], ["memory-regions", report?.regions],
+  ]) renderEvidence($(id), value);
   const opened = new Set(all(".mapping[open]").map((node) => node.dataset.identity));
   $("mapping-list").replaceChildren();
   text("mapping-count", report?.mappings?.length ?? 0);
@@ -389,7 +665,11 @@ function renderMemory(report) {
       ["Range", `${mapping.start} — ${mapping.end}`], ["Kind", mapping.kind],
       ["Permissions", `${mapping.permissions} (p = private/COW, s = shared)`],
       ["File offset", mapping.offset], ["Device / inode", `${mapping.device} / ${mapping.inode}`],
-      ["Residency", "Unknown per mapping; rollup above is process-wide"],
+      ["Residency", (() => {
+        const region = report.regions?.regions.find((entry) => entry.mapping.start === mapping.start && entry.mapping.end === mapping.end);
+        return region ? `RSS ${region.bytes.Rss ?? "unavailable"} B / PSS ${region.bytes.Pss ?? "unavailable"} B`
+          : "Unavailable for this mapping; inspect region limits and collection warnings";
+      })()],
     ]) meta.append(el("dt", "", label), el("dd", "", value));
     detail.append(meta);
     $("mapping-list").append(detail);
@@ -428,6 +708,10 @@ function renderStorage(report) {
 
 function renderSnapshot(snapshot) {
   state.snapshot = snapshot;
+  const observed = snapshot.selected?.process ?? snapshot.processes.find((process) => process.pid === state.pid);
+  state.selectionInvalid = state.pid != null && (!observed || String(observed.start_ticks) !== state.startTicks);
+  text("process-identity", state.pid == null ? "No process selected"
+    : `PID ${state.pid} · start ${state.startTicks}${state.selectionInvalid ? " · lifetime unavailable/changed; select again" : ""}`);
   const system = snapshot.system;
   text("workspace-host", system.hostname);
   text("stat-processes", snapshot.processes.length);
@@ -448,9 +732,14 @@ function renderSnapshot(snapshot) {
     option.value = String(process.pid);
     $("pid-select").append(option);
   }
+  if (state.pid != null && !snapshot.processes.some((process) => process.pid === state.pid)) {
+    const option = el("option", "", `PID ${state.pid} / selected lifetime unavailable`);
+    option.value = String(state.pid);
+    $("pid-select").append(option);
+  }
   $("pid-select").value = state.pid == null ? "" : String(state.pid);
   renderProcesses();
-  renderDetails(snapshot.selected);
+  renderDetails(state.selectionInvalid ? null : snapshot.selected);
   const warnings = [...snapshot.warnings, ...(snapshot.selected?.warnings ?? [])];
   text("warning-count", warnings.length);
   text("warnings", warnings.join("\n") || (demo ? "Demo fixtures have no collection failures. Real procfs access may be partial or denied." : "No collection warnings in this sample. Observations are not atomic."));
@@ -604,10 +893,10 @@ function renderLab() {
 function renderCommands() {
   const query = $("command-filter").value.toLowerCase();
   $("command-results").replaceChildren();
-  for (const [index, [view, [label]]] of Object.entries(views).entries()) {
+  for (const [view, [label]] of Object.entries(views)) {
     if (!label.toLowerCase().includes(query)) continue;
     const button = el("button", "command-result");
-    button.append(el("span", "", label), el("kbd", "", view === "memory" ? "M" : view === "disk" ? "D" : index + 1));
+    button.append(el("span", "", label), el("kbd", "", viewKeys[view]));
     button.addEventListener("click", () => { $("command-dialog").close(); setView(view); });
     $("command-results").append(button);
   }
@@ -622,6 +911,39 @@ function openSearch() {
 }
 
 all("[data-view]").forEach((button) => button.addEventListener("click", () => setView(button.dataset.view)));
+$("boot-load").addEventListener("click", loadBoot);
+$("traffic-scope").addEventListener("change", () => {
+  const endpoint = $("traffic-scope").value === "namespace_endpoint";
+  $("traffic-endpoint-controls").hidden = !endpoint;
+  $("traffic-inode").disabled = endpoint;
+});
+for (const kind of ["traffic", "trace"]) {
+  for (const action of ["start", "stop", "poll"]) {
+    $(`${kind}-${action}`).addEventListener("click", () => sessionAction(kind, action));
+  }
+}
+$("traffic-download").addEventListener("click", async () => {
+  if (demo) { toast("Illustrative packets have no real PCAP. Capture locally to export actual bytes."); return; }
+  try {
+    const response = await fetch("./api/traffic/pcap", { cache: "no-store" });
+    if (!response.ok) throw new Error((await response.json()).error ?? `HTTP ${response.status}`);
+    const url = URL.createObjectURL(await response.blob());
+    const link = el("a");
+    link.href = url; link.download = "linuxscope-capture.pcap"; link.click();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  } catch (error) { text("traffic-error", error.message); $("traffic-error").hidden = false; }
+});
+$("storage-browse").addEventListener("click", () => browseStorage());
+$("storage-scan").addEventListener("click", () => browseStorage(true));
+$("storage-process-load").addEventListener("click", async () => {
+  const version = state.version;
+  try {
+    const identity = selectedIdentity();
+    const report = demo ? { illustrative: true, identity, read_bytes_per_second: "4096 (illustrative)", open_deleted: { descriptors: [], note: "Illustrative fixture, not a filesystem observation." } }
+      : await api(`storage/process?pid=${identity.pid}&start_ticks=${encodeURIComponent(identity.start_ticks)}`);
+    if (version === state.version) renderEvidence($("storage-process"), report);
+  } catch (error) { if (version === state.version) text("storage-process", `Collection unavailable: ${error.message}`); }
+});
 all("[data-operation]").forEach((button) => button.addEventListener("click", () => operate(button.dataset.operation)));
 $("filter").addEventListener("input", renderProcesses);
 $("pid-select").addEventListener("change", () => selectProcess($("pid-select").value ? Number($("pid-select").value) : null));
@@ -663,6 +985,10 @@ document.addEventListener("keydown", (event) => {
   else if (event.key.toLowerCase() === "r") refresh();
   else if (event.key.toLowerCase() === "m") setView("memory");
   else if (event.key.toLowerCase() === "d") setView("disk");
+  else if (event.key.toLowerCase() === "n") setView("traffic");
+  else if (event.key.toLowerCase() === "t") setView("trace");
+  else if (event.key.toLowerCase() === "l") setView("resolver");
+  else if (event.key.toLowerCase() === "b") setView("boot");
   else if (event.key === "?") $("shortcut-dialog").showModal();
   else if (["ArrowDown", "ArrowUp"].includes(event.key) && ["overview", "processes"].includes(state.view)) {
     event.preventDefault();
@@ -683,6 +1009,22 @@ async function loadExplanation() {
   }
 }
 
+async function loadCapabilities() {
+  if (demo) {
+    for (const kind of ["traffic", "trace"]) text(`${kind}-status`, "ILLUSTRATIVE SIMULATION · Start explores fixed examples, never calls live mutation APIs.");
+    text("storage-root", "Illustrative browser fixture only. No local paths are accessed.");
+    return;
+  }
+  try {
+    const report = await api("capabilities");
+    text("traffic-status", `${report.capture_enabled ? "Capture opted in" : "Capture disabled; restart with --enable-capture"}. ${report.capture_note}`);
+    text("trace-status", `${report.tracing_enabled ? "Tracing opted in" : "Tracing disabled; restart with --enable-tracing"}. ${report.tracing_note}`);
+    text("storage-root", `Server root: ${report.storage_root}. Relative paths only; no symlink following or contents. ${report.storage_error ?? ""}`);
+  } catch (error) {
+    for (const kind of ["traffic", "trace"]) text(`${kind}-status`, `Capabilities unavailable: ${error.message}`);
+  }
+}
+
 $("demo-notice").hidden = !demo;
 if (demo) {
   text("workspace-context", "Illustrative dataset");
@@ -693,5 +1035,6 @@ resetLab();
 const initialView = new URLSearchParams(location.search).get("view");
 setView(initialView && Object.hasOwn(views, initialView) ? initialView : "overview");
 loadExplanation();
+loadCapabilities();
 refresh();
 if (!demo) setInterval(refresh, 3000);
