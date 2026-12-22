@@ -7,6 +7,7 @@ pub mod memory;
 pub mod model;
 pub mod storage;
 pub mod tracing;
+pub mod traffic;
 pub mod tui;
 pub mod web;
 
