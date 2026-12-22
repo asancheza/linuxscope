@@ -1,15 +1,42 @@
 import { cp, mkdir, readFile, writeFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
+import { createHash } from "node:crypto";
 
 const root = new URL("../", import.meta.url);
 const destination = new URL("dist/", root);
+const versions = new Map();
+for (const name of ["app.js", "demo-data.js", "style.css", "favicon.svg", "site.css", "site.js"]) {
+  const directory = name.startsWith("site.") ? "site" : "web";
+  const bytes = await readFile(new URL(`${directory}/${name}`, root));
+  versions.set(name, createHash("sha256").update(bytes).digest("hex").slice(0, 12));
+}
+function versionAssets(source) {
+  return source.replace(/(src|href)="(\.\.?\/[^"?#]+\.(?:js|css|svg))"/g, (_, attr, path) => {
+    const version = versions.get(path.split("/").at(-1));
+    if (!version) throw new Error(`Missing asset version: ${path}`);
+    return `${attr}="${path}?v=${version}"`;
+  });
+}
 await mkdir(destination, { recursive: true });
 for (const name of ["app.js", "demo-data.js", "style.css", "favicon.svg", "InterVariable.woff2", "Inter-LICENSE.txt"]) {
   await cp(new URL(`web/${name}`, root), new URL(name, destination));
 }
 const html = await readFile(new URL("web/index.html", root), "utf8");
 if (!html.includes('data-source="live"')) throw new Error("Missing explicit live/demo source marker");
-await writeFile(new URL("index.html", destination), html.replace('data-source="live"', 'data-source="demo"'));
+await mkdir(new URL("demo/", destination), { recursive: true });
+const demo = html.replace('data-source="live"', 'data-source="demo"')
+  .replaceAll('href="./style.css"', 'href="../style.css"')
+  .replaceAll('href="./favicon.svg"', 'href="../favicon.svg"')
+  .replaceAll('src="./demo-data.js"', 'src="../demo-data.js"')
+  .replaceAll('src="./app.js"', 'src="../app.js"')
+  .replace('class="brand" href="./"', 'class="brand" href="../" target="_top"');
+await writeFile(new URL("demo/index.html", destination), versionAssets(demo));
+const home = await readFile(new URL("site/index.html", root), "utf8");
+await writeFile(new URL("index.html", destination), versionAssets(home));
+for (const name of ["site.css", "site.js"]) {
+  await cp(new URL(`site/${name}`, root), new URL(name, destination));
+}
+await cp(new URL("site/media/", root), new URL("media/", destination), { recursive: true });
 await cp(new URL("LICENSE", root), new URL("LICENSE.txt", destination));
 await writeFile(new URL(".nojekyll", destination), "");
-console.log(`Built explicit static demo: ${fileURLToPath(destination)}`);
+console.log(`Built project homepage and explicit /demo/ workspace: ${fileURLToPath(destination)}`);

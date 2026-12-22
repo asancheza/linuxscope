@@ -7,6 +7,10 @@ process inventory and inspector, resource relationships, dark/light themes,
 keyboard navigation and a command palette. No frontend framework or runtime
 dependencies are required.
 
+[Project homepage](https://alejandrosanchezacosta.com/linuxscope/) ·
+[Explore the interactive demo](https://alejandrosanchezacosta.com/linuxscope/demo/) ·
+[Source on GitHub](https://github.com/asancheza/linuxscope)
+
 ## What works in this MVP
 
 - System memory, uptime, load averages and visible processes.
@@ -62,7 +66,8 @@ node scripts/build-pages.mjs
 node --test tests/pages.test.mjs
 ```
 
-`dist/` contains the complete site, including the licensed Inter font, with relative
+`dist/` contains the project homepage at its root and the workspace at `/demo/`,
+including actual TUI captures and the licensed Inter font, with relative
 asset paths that work under a GitHub project Pages URL. Publish its contents to the
 `gh-pages` branch and configure Pages to deploy that branch's root. No Linux APIs,
 credentials or local process data are included. The source of truth remains `web/`;
@@ -178,11 +183,34 @@ Browser fixtures and the project-Pages asset layout have dependency-free Node te
 `lab` holds the bounded experiment. `web/` contains dependency-free embedded assets.
 Keep this single crate until real module boundaries justify a Cargo workspace.
 
-## Next boundaries
+## Terminal screenshots
 
-ELF metadata and memory maps, cgroup-aware metrics, then explicitly permissioned
-tracing. Advanced instrumentation and failure labs need their own isolation and
-capability design; they are not hidden behind placeholder commands here.
+These are real ANSI terminal captures from the Ratatui app in an unprivileged
+Linux container, rendered to PNG. Metrics describe the Linux VM/container view,
+not the macOS host. The descriptor capture targets the lab's own temporary file.
+
+![Process explorer](site/media/tui-processes.png)
+![Descriptor inspection](site/media/tui-descriptors.png)
+
+## Troubleshooting roadmap
+
+Troubleshooting is the primary purpose; educational explanations support
+investigation rather than turning the product into a lab platform.
+
+The following are planned, **not implemented in v0.1**:
+
+- CPU utilization, iowait, scheduler context and CPU/memory/I/O PSI.
+- Memory Explorer: host/process/cgroup scopes, virtual mappings, heap/stack,
+  RSS/PSS, private/shared pages, page faults, swap and reclaim pressure.
+- Storage I/O rates, latency indicators, queue activity, filesystem space/inodes.
+- Interface throughput/errors/drops and TCP retransmission/queue evidence.
+- Native Rust ELF headers, segments, sections, symbols and declared dependencies.
+- Both native Aya eBPF instrumentation and optional strace/perf/bpftrace adapters.
+- Evidence-backed diagnostic hypotheses and next investigation steps.
+
+Instrumented tracing will need explicit permission and kernel capability checks;
+it must not silently auto-elevate, execute through a shell, or claim unsupported
+kernel features. Basic collection should remain useful without those backends.
 
 ## License
 

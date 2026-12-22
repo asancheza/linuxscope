@@ -29,14 +29,21 @@ test("demo observations are explicit, consistent and independent", () => {
   assert.throws(() => demo.snapshot(999999), /not in the demo dataset/);
 });
 
-test("Pages build uses relative assets and explicitly selects demo without changing live HTML", async () => {
-  const output = await readFile(new URL("dist/index.html", root), "utf8");
+test("Pages separates the project homepage from the explicit demo without changing live HTML", async () => {
+  const output = await readFile(new URL("dist/demo/index.html", root), "utf8");
+  const home = await readFile(new URL("dist/index.html", root), "utf8");
   const live = await readFile(new URL("web/index.html", root), "utf8");
   assert.ok(output.includes('data-source="demo"'));
   assert.ok(live.includes('data-source="live"'));
   assert.ok(output.includes("Illustrative data, not your machine"));
-  const assets = [...output.matchAll(/(?:src|href)="(\.\/[^"]+)"/g)].map((match) => match[1]);
-  assert.ok(assets.includes("./app.js"));
-  for (const asset of assets) await access(new URL(`dist/${asset}`, root));
+  assert.ok(home.includes("A closer look at"));
+  assert.ok(home.includes('href="./demo/"'));
+  assert.ok(home.includes("Memory Explorer"));
+  for (const [html, file] of [[output, "dist/demo/index.html"], [home, "dist/index.html"]]) {
+    const assets = [...html.matchAll(/(?:src|href)="(\.\.?\/[^"]+)"/g)].map((match) => match[1]);
+    for (const asset of assets) await access(new URL(asset, new URL(file, root)));
+  }
+  const png = await readFile(new URL("dist/media/tui-processes.png", root));
+  assert.equal(png.subarray(1, 4).toString(), "PNG");
   await access(new URL("dist/.nojekyll", root));
 });
