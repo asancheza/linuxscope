@@ -1,10 +1,12 @@
 pub mod binary;
+pub mod boot;
 pub mod collector;
 pub mod cpu;
 pub mod debugger;
 pub mod lab;
 pub mod memory;
 pub mod model;
+pub mod resolver;
 mod resource_io;
 mod resource_root;
 pub mod storage;
