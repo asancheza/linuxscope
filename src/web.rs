@@ -1,6 +1,6 @@
 use crate::{
-    FD_EXPLANATION, binary, boot, collector, cpu, health, memory, resolver, storage, tracing,
-    traffic,
+    FD_EXPLANATION, binary, boot, collector, cpu, health, kernel_types, memory, resolver, storage,
+    tracing, traffic,
 };
 use anyhow::{Result, bail};
 use axum::{
@@ -19,6 +19,8 @@ pub struct WebOptions {
     pub storage_root: PathBuf,
     pub enable_capture: bool,
     pub enable_tracing: bool,
+    pub kernel_types_source: Option<PathBuf>,
+    pub kernel_types_format: kernel_types::DebugFormat,
 }
 
 struct AppState {
@@ -28,6 +30,7 @@ struct AppState {
     storage_root: PathBuf,
     enable_capture: bool,
     enable_tracing: bool,
+    kernel_types: kernel_types::Inspector,
 }
 
 fn unavailable(message: impl Into<String>) -> Response {
@@ -363,6 +366,19 @@ async fn binary_report(Query(selection): Query<Selection>) -> Response {
     collect_json(move || binary::inspect_pid(pid)).await
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct KernelTypeSelection {
+    name: String,
+}
+
+async fn kernel_type_report(
+    State(state): State<Arc<AppState>>,
+    Query(selection): Query<KernelTypeSelection>,
+) -> Response {
+    collect_json(move || state.kernel_types.inspect(&selection.name)).await
+}
+
 async fn memory_report(Query(selection): Query<Selection>) -> Response {
     collect_json(move || memory::sample(selection.pid, std::time::Duration::from_millis(200))).await
 }
@@ -439,6 +455,7 @@ pub fn router() -> Router {
         storage_root,
         enable_capture: false,
         enable_tracing: false,
+        kernel_types: kernel_types::Inspector::default(),
     }))
 }
 
@@ -463,6 +480,15 @@ fn configured_router(state: Arc<AppState>) -> Router {
                 (
                     [(header::CONTENT_TYPE, "text/javascript; charset=utf-8")],
                     include_str!("../web/demo-data.js"),
+                )
+            }),
+        )
+        .route(
+            "/kernel-types-examples.js",
+            get(|| async {
+                (
+                    [(header::CONTENT_TYPE, "text/javascript; charset=utf-8")],
+                    include_str!("../web/kernel-types-examples.js"),
                 )
             }),
         )
@@ -526,6 +552,7 @@ fn configured_router(state: Arc<AppState>) -> Router {
         .route("/api/cases", get(|| async { Json(health::cases()) }))
         .route("/api/cpu", get(cpu_report))
         .route("/api/binary", get(binary_report))
+        .route("/api/kernel-types", get(kernel_type_report))
         .route("/api/memory", get(memory_report))
         .route("/api/storage", get(storage_report))
         .route("/api/storage/browse", get(storage_browse))
@@ -574,6 +601,10 @@ pub fn run(options: WebOptions) -> Result<()> {
         storage_root,
         enable_capture: options.enable_capture,
         enable_tracing: options.enable_tracing,
+        kernel_types: kernel_types::Inspector::new(kernel_types::Source::configured(
+            options.kernel_types_source,
+            options.kernel_types_format,
+        )?),
     });
     tokio::runtime::Builder::new_current_thread()
         .enable_all()

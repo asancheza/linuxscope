@@ -68,6 +68,16 @@ pub fn inspect() -> Result<BootReport> {
     report(None)
 }
 
+#[cfg(target_os = "linux")]
+pub(crate) fn run_readonly_command(
+    path: &std::path::Path,
+    args: &[&str],
+    timeout: std::time::Duration,
+    output_limit: usize,
+) -> Result<CommandEvidence> {
+    native::run_command(path, args, timeout, output_limit, 32 * 1024)
+}
+
 /// Inspect current collector-visible boot evidence, optionally one service unit.
 ///
 /// Essential procfs failures are errors; optional commands retain bounded failure
@@ -579,7 +589,7 @@ mod native {
         }
     }
 
-    fn run_command(
+    pub(super) fn run_command(
         path: &Path,
         args: &[&str],
         timeout: Duration,

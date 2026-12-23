@@ -7,7 +7,7 @@ COPY tests ./tests
 RUN cargo test --locked && cargo build --release --locked
 
 FROM build AS integration-check
-RUN apt-get update -qq && apt-get install -y --no-install-recommends python3 strace linux-perf
+RUN apt-get update -qq && apt-get install -y --no-install-recommends python3 strace linux-perf pahole
 RUN rustup component add clippy && cargo clippy --locked --all-targets -- -D warnings
 ENV LINUXSCOPE_ISOLATED_TEST=1
 ENTRYPOINT ["python3", "tests/native_integration.py"]

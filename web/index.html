@@ -9,6 +9,7 @@
   <link rel="icon" type="image/svg+xml" href="./favicon.svg">
   <link rel="stylesheet" href="./style.css">
   <script src="./demo-data.js" defer></script>
+  <script src="./kernel-types-examples.js" defer></script>
   <script src="./health-catalog.js" defer></script>
   <script src="./health.js" defer></script>
   <script src="./app.js" defer></script>
@@ -47,6 +48,7 @@
       <button class="nav-item" data-view="processes"><svg class="icon"><use href="#i-process"/></svg><span>Processes</span><kbd>2</kbd></button>
       <button class="nav-item" data-view="threads"><svg class="icon"><use href="#i-process"/></svg><span>Threads &amp; CPU</span><kbd>8</kbd></button>
       <button class="nav-item" data-view="binary"><svg class="icon"><use href="#i-file"/></svg><span>Binary &amp; ELF</span><kbd>9</kbd></button>
+      <button class="nav-item" data-view="kernel"><svg class="icon"><use href="#i-file"/></svg><span>Kernel Types</span><kbd>K</kbd></button>
     </nav>
     <div class="workspace-label resource-label">Resources</div>
     <nav aria-label="Process resources">
@@ -143,7 +145,7 @@
       </section>
       <section id="binary-view" hidden aria-label="Binary and ELF explorer">
         <div id="binary-error" class="error-notice" role="alert" hidden></div>
-        <article class="reading-card"><h3>From the executable to the process</h3><p>Inspect a selected process's ELF without executing it. For an actual stopped-at-entry session, use <code>linuxscope debug /path/to/program -- arguments</code> on Linux with GDB installed. The web server never launches programs.</p><p>In GDB: <code>info inferiors</code> for the PID, <code>info proc mappings</code> for runtime mappings, <code>info registers</code>, <code>x/8i $pc</code>, <code>si</code> to step an instruction, or <code>catch syscall</code> then <code>continue</code> for syscall stops. <code>break main</code> requires a resolvable symbol.</p></article>
+        <article class="reading-card"><h3>From the executable to the process</h3><p>Inspect a selected process's ELF without executing it. For an actual stopped-at-entry session, use <code>linuxscope debug /path/to/program -- arguments</code> on Linux with GDB installed. The web server never executes an inspected ELF or launches a target under GDB.</p><p>In GDB: <code>info inferiors</code> for the PID, <code>info proc mappings</code>, <code>info registers</code>, <code>x/8i $pc</code>, <code>si</code> to step an instruction, or <code>catch syscall</code> then <code>continue</code> for syscall stops. <code>break main</code> requires a resolvable symbol.</p></article>
         <div id="binary-content" hidden>
           <div class="data-panel thread-panel"><div class="panel-toolbar"><div class="panel-title">Observed executable</div><span class="subtle">Read-only ELF parsing</span></div><dl class="resource-meta binary-meta" id="binary-meta"></dl></div>
           <div class="data-panel thread-panel"><div class="panel-toolbar"><div class="panel-title">Loader segments</div><span class="subtle">Program headers drive loading</span></div><div class="table-wrap wide-table"><table><thead><tr><th>TYPE</th><th>RWX</th><th>OFFSET</th><th>VIRTUAL ADDRESS</th><th>FILE BYTES</th><th>MEMORY BYTES</th></tr></thead><tbody id="segment-rows"></tbody></table></div></div>
@@ -151,6 +153,44 @@
           <p id="binary-note" class="subtle"></p>
         </div>
         <div id="binary-empty" class="empty-state"><h3>Select a process</h3><p>Use the selector above to inspect its observed executable.</p></div>
+      </section>
+      <section id="kernel-view" hidden aria-label="Kernel type layouts">
+        <article class="reading-card">
+          <h3>A type is a blueprint, not a live object</h3>
+          <p>Inspect a named struct or union using installed <code>pahole</code> and the running kernel's BTF, or a debug file selected at server startup. This never reads kernel memory, looks up a selected PID's <code>task_struct</code>, or dereferences a pointer.</p>
+          <form id="kernel-type-form" class="kernel-controls">
+            <label for="kernel-type-name">Type name</label>
+            <input id="kernel-type-name" name="type" class="mono" value="task_struct" maxlength="128" pattern="[A-Za-z_][A-Za-z0-9_]*" required autocomplete="off" spellcheck="false">
+            <button id="kernel-load" class="button" type="submit">Inspect layout</button>
+            <button id="kernel-back" class="text-button" type="button" disabled>Previous type</button>
+          </form>
+          <div class="kernel-controls" aria-label="Suggested types, availability depends on the debug source">
+            <span class="subtle">Try a type:</span>
+            <button type="button" class="text-button mono" data-kernel-type="task_struct">task_struct</button>
+            <button type="button" class="text-button mono" data-kernel-type="mm_struct">mm_struct</button>
+            <button type="button" class="text-button mono" data-kernel-type="files_struct">files_struct</button>
+            <button type="button" class="text-button mono" data-kernel-type="file">file</button>
+            <button type="button" class="text-button mono" data-kernel-type="inode">inode</button>
+            <button type="button" class="text-button mono" data-kernel-type="dentry">dentry</button>
+            <button type="button" class="text-button mono" data-kernel-type="sock">sock</button>
+            <button type="button" class="text-button mono" data-kernel-type="sk_buff">sk_buff</button>
+          </div>
+          <p>Suggestions are not a discovered inventory. Native inspection needs Linux, <code>pahole</code> and readable BTF/debug symbols; missing support produces an explicit error. No installation or privilege escalation happens here.</p>
+          <p id="kernel-status" class="observation" role="status">No layout loaded. Inspection is explicit and independent of process selection.</p>
+        </article>
+        <div id="kernel-error" class="error-notice thread-panel" role="alert" hidden></div>
+        <div id="kernel-content" hidden>
+          <article class="reading-card thread-panel"><h3 id="kernel-current"></h3><p id="kernel-type-note"></p><dl id="kernel-meta" class="resource-meta binary-meta"></dl><p id="kernel-warning" class="observation"></p></article>
+          <div class="kernel-grid thread-panel">
+            <div class="data-panel">
+              <div class="panel-toolbar"><span class="panel-title">Members <span id="kernel-member-count" class="count-pill">0</span></span><label class="subtle" for="kernel-member-filter">Filter</label><input id="kernel-member-filter" placeholder="pid, mm, files, offset..." autocomplete="off"></div>
+              <div class="table-wrap kernel-member-scroll"><table class="kernel-member-table"><thead><tr><th>DECLARATION</th><th>OFFSET / BIT</th><th>STORAGE BYTES</th><th>TYPE LAYOUT</th></tr></thead><tbody id="kernel-member-rows"></tbody></table></div>
+              <p id="kernel-members-empty" class="subtle" hidden>No annotated members match. The full layout retains unparsed and anonymous declarations.</p>
+            </div>
+            <div class="data-panel"><div class="panel-toolbar"><span class="panel-title">Full pahole layout</span><span class="subtle">Unmodified annotations</span></div><pre id="kernel-layout" class="kernel-layout" tabindex="0" aria-label="Full type layout, including holes and padding"></pre></div>
+          </div>
+          <article class="reading-card thread-panel"><h3>Read the evidence, not just the offsets</h3><p>Offsets describe this debug source, not a stable kernel ABI. <strong>Pointer size is not pointee size.</strong> Type links inspect another blueprint, never an address. Unions, nested members and bitfields can overlap; do not sum these sizes. Padding is not automatically a fault or a leak. Cacheline boundaries are pahole's rendering assumptions, not measured cache topology. LinuxScope never reorganizes a type or modifies the kernel.</p><details><summary>Source, command, diagnostics and limitations</summary><div id="kernel-evidence" class="evidence-content"></div></details><div class="kernel-controls"><button class="text-button" data-view="threads">Observe threads &amp; CPU</button><button class="text-button" data-view="memory">Observe memory</button><button class="text-button" data-view="descriptors">Observe descriptors</button><button class="text-button" data-view="learn">Understand the resource model</button></div></article>
+        </div>
       </section>
       <section id="memory-view" hidden aria-label="Memory explorer">
         <div id="memory-error" class="error-notice" role="alert" hidden></div>
@@ -210,7 +250,7 @@
     <footer class="statusbar"><span><span id="status-dot" class="tiny-dot"></span><span id="status" role="status">Connecting to collector...</span></span><span id="footer-source">procfs collector<span class="notice-divider">/</span>explicit investigation controls</span></footer>
   </main>
   <dialog id="command-dialog" aria-label="Search navigation"><div class="palette-search"><svg class="icon"><use href="#i-search"/></svg><input id="command-filter" placeholder="Where would you like to go?" aria-label="Search navigation"><button id="command-close" class="text-button">Esc</button></div><div id="command-results"></div><div class="palette-footer">Navigate LinuxScope<span>Nothing here executes a shell command</span></div></dialog>
-  <dialog id="shortcut-dialog" aria-labelledby="shortcut-title"><div class="dialog-heading"><h2 id="shortcut-title">A little less clicking</h2><button class="text-button" id="shortcut-close">Close</button></div><dl class="shortcut-list"><dt>Search navigation</dt><dd><kbd>Ctrl / Cmd K</kbd></dd><dt>Switch section</dt><dd><kbd>1</kbd> &ndash; <kbd>9</kbd></dd><dt>Memory / storage</dt><dd><kbd>M</kbd> / <kbd>D</kbd></dd><dt>Traffic / timeline</dt><dd><kbd>N</kbd> / <kbd>T</kbd></dd><dt>Filter processes</dt><dd><kbd>/</kbd></dd><dt>Move between processes</dt><dd><kbd>&uarr;</kbd> <kbd>&darr;</kbd></dd><dt>Inspect process</dt><dd><kbd>Enter</kbd></dd><dt>Refresh snapshot</dt><dd><kbd>R</kbd></dd><dt>Keyboard shortcuts</dt><dd><kbd>?</kbd></dd></dl></dialog>
+  <dialog id="shortcut-dialog" aria-labelledby="shortcut-title"><div class="dialog-heading"><h2 id="shortcut-title">A little less clicking</h2><button class="text-button" id="shortcut-close">Close</button></div><dl class="shortcut-list"><dt>Search navigation</dt><dd><kbd>Ctrl / Cmd K</kbd></dd><dt>Switch section</dt><dd><kbd>1</kbd> &ndash; <kbd>9</kbd></dd><dt>Memory / storage</dt><dd><kbd>M</kbd> / <kbd>D</kbd></dd><dt>Traffic / timeline</dt><dd><kbd>N</kbd> / <kbd>T</kbd></dd><dt>Kernel type layouts</dt><dd><kbd>K</kbd></dd><dt>Filter processes</dt><dd><kbd>/</kbd></dd><dt>Move between processes</dt><dd><kbd>&uarr;</kbd> <kbd>&darr;</kbd></dd><dt>Inspect process</dt><dd><kbd>Enter</kbd></dd><dt>Refresh snapshot</dt><dd><kbd>R</kbd></dd><dt>Keyboard shortcuts</dt><dd><kbd>?</kbd></dd></dl></dialog>
   <div id="toast" class="toast" role="status" hidden></div>
   <dialog id="concept-dialog" class="concept-drawer" aria-labelledby="concept-title">
     <header class="concept-heading"><div><span class="section-label">CONCEPT IN CONTEXT</span><h2 id="concept-title">Linux concept</h2></div><button id="concept-close" class="button secondary" autofocus>Close <kbd>Esc</kbd></button></header>

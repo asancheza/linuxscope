@@ -27,6 +27,10 @@ dependencies are required.
   segments, sections, symbol-table entry counts and DT_NEEDED declarations.
 - Explicit CLI launch under installed GDB, stopped at the first instruction.
   This is a terminal debugger adapter, not an integrated browser debugger.
+- Kernel Types in web/CLI: bounded installed-pahole inspection of named
+  structs/unions from running-kernel BTF or a startup-configured DWARF/BTF file.
+  Member type navigation, offsets/bit positions, storage sizes and full
+  padding/hole annotations; no live kernel objects or pointer dereferencing.
 - Memory Explorer in CLI/web: kernel counters, process RSS/PSS rollup and
   expandable virtual mappings, per-region RSS/PSS, memory PSI, cgroup-v2
   limits/events/pressure and sampled minor/major faults, without reading memory contents.
@@ -143,6 +147,7 @@ do not manually maintain a second copy of the interface.
 Navigation: `1`-`9` switch sections (`8` opens Threads & CPU, `9` Binary & ELF);
 `M` opens Memory, `D` Storage, `N` Traffic and `T` Timeline / Trace.
 `B` opens Boot → services and `L` Resolver / DNS.
+`K` opens Kernel Types; inspection is explicit and independent of the selected PID.
 `H` opens Health / Warnings. Metric-label explanation buttons and finding
 links open a keyboard-accessible drawer; Escape closes it and restores focus.
 Navigation groups process context, resources and explicit instrumentation;
@@ -451,13 +456,58 @@ thread apply all bt
 Source stepping, variables and meaningful backtraces depend on symbols, DWARF,
 optimization and unwind information. This adapter hands control to GDB; it does
 not yet provide a LinuxScope timeline, graphical stepping or kernel debugging.
-The read-only HTTP API accepts only a PID for ELF inspection and **never launches
-a program or accepts an arbitrary file path**.
+The read-only ELF HTTP API accepts only a PID and **never executes an inspected
+ELF, launches a target under GDB or accepts an arbitrary file path**.
+
+### Kernel type layouts with pahole
+
+Open **Kernel Types** (`K`), enter `task_struct` and select **Inspect layout**.
+Follow named struct/union links such as `mm_struct` or `files_struct`, filter
+members and inspect the full output, including anonymous members, holes, padding
+and tool diagnostics. These are **type definitions, not a selected process's live
+objects, addresses, memory contents or pointer values**.
+
+```sh
+pahole --version
+linuxscope kernel-type task_struct --json
+linuxscope web
+# Optional trusted debug source, chosen at startup rather than through HTTP:
+linuxscope web --kernel-types-source /path/to/vmlinux --kernel-types-format dwarf
+linuxscope kernel-type inode --source /path/to/vmlinux --format dwarf --json
+```
+
+Requires Linux and an explicitly installed `pahole`/`dwarves` distribution package.
+The default `/sys/kernel/btf/vmlinux` needs readable kernel BTF
+(`CONFIG_DEBUG_INFO_BTF`). There is no automatic installation, sudo, arbitrary
+command/flag execution, file upload or kernel-memory access. The minimal runtime
+Docker image does not include pahole; the integration-check image does.
+
+`GET /api/kernel-types?name=task_struct` accepts one bounded C identifier, not
+paths, lists, options or commands. The server serializes inspections and uses
+fixed argv with an owned subprocess group, null stdin and a cleared environment:
+5s per layout, 1 MiB stdout, 32 KiB stderr and a 512 MiB source-file limit.
+Timeouts, truncated output, missing types (even when pahole exits 0), unavailable
+tools, denied sources and unsupported formats are errors, never demo fallbacks.
+Output diagnostics remain visible and mark the report partial; older
+pahole/libbpf can report unknown BTF kinds on newer kernels.
+
+Source path/format/device/inode/size, collection time, collector kernel and tool
+version accompany each report. A custom file's match to the running kernel and
+its architecture are **not verified**. Before/after source metadata checks are
+not an atomic content snapshot. Offsets depend on build/config/compiler/ISA and
+are not a stable ABI; unions and bitfields overlap, and a pointer's storage size
+is not its pointee's size. Pahole cacheline markers are rendering assumptions,
+not measured hardware topology. Padding alone is not a warning about system health.
+
+The public demo uses **recorded pahole metadata from one Linux kernel build**,
+clearly labelled as not your kernel. Its member navigation is local-only; types
+without a recording return an explicit demo error. Regenerate these examples
+only from actual native JSON using `scripts/record-kernel-type-examples.mjs`.
 
 ### Complementary tools
 
 LinuxScope should connect evidence, not reimplement every mature specialist.
-Apart from the GDB launcher and bounded strace/perf-stat adapters, these are researched integration candidates,
+Apart from the GDB launcher, pahole inspector and bounded strace/perf-stat adapters, these are researched integration candidates,
 **not installed or active LinuxScope backends**:
 
 | Tool | Complementary role | Important boundary |

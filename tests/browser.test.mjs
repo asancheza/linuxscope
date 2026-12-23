@@ -11,7 +11,9 @@ test("browser investigation controls, frozen sessions and demo isolation", { ski
   const context = { window: {}, structuredClone };
   vm.runInNewContext(await readFile(new URL("demo-data.js", root), "utf8"), context);
   const fixture = context.window.LinuxScopeDemo;
-  const assets = new Map(await Promise.all(["index.html", "app.js", "demo-data.js", "health.js", "health-catalog.js", "style.css", "favicon.svg", "InterVariable.woff2"]
+  vm.runInNewContext(await readFile(new URL("kernel-types-examples.js", root), "utf8"), context);
+  const kernelExamples = context.window.LinuxScopeKernelTypeExamples;
+  const assets = new Map(await Promise.all(["index.html", "app.js", "demo-data.js", "kernel-types-examples.js", "health.js", "health-catalog.js", "style.css", "favicon.svg", "InterVariable.woff2"]
     .map(async (file) => [file, await readFile(new URL(file, root))])));
   const server = createServer((request, response) => {
     const file = new URL(request.url, "http://local").pathname.slice(1) || "index.html";
@@ -67,6 +69,27 @@ test("browser investigation controls, frozen sessions and demo isolation", { ski
     assert.equal(await page.locator("#pid-select").inputValue(), String(fixture.defaultPid));
     await page.locator("#theme-toggle").click();
     assert.equal(await page.locator("html").getAttribute("data-theme"), "light");
+    await page.locator('.nav-item[data-view="kernel"]').click();
+    await page.locator("#kernel-current").filter({ hasText: "task_struct" }).waitFor();
+    assert.match(await page.locator("#kernel-status").textContent(), /RECORDED EXAMPLE.*NOT YOUR KERNEL/);
+    assert.equal(await page.locator("#kernel-layout").textContent(), kernelExamples.task_struct.command.stdout);
+    await page.locator("#kernel-member-filter").fill("mm_struct");
+    await page.locator('#kernel-member-rows button[data-kernel-type="mm_struct"]').first().click();
+    await page.locator("#kernel-current").filter({ hasText: "mm_struct" }).waitFor();
+    await page.locator("#kernel-back").click();
+    await page.locator("#kernel-current").filter({ hasText: "task_struct" }).waitFor();
+    await page.locator("#kernel-type-name").fill("no_recorded_example");
+    await page.locator("#kernel-load").click();
+    await page.locator("#kernel-error").filter({ hasText: "no recorded demo example" }).waitFor();
+    assert.equal(await page.locator("#kernel-content").isVisible(), false);
+    await page.locator('[data-kernel-type="inode"]').first().click();
+    await page.locator("#kernel-current").filter({ hasText: "inode" }).waitFor();
+    await page.setViewportSize({ width: 390, height: 844 });
+    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), "kernel layout must not overflow mobile viewport");
+    await page.setViewportSize({ width: 1280, height: 900 });
+    await page.locator("#page-title").click();
+    await page.keyboard.press("k");
+    assert.equal(await page.locator("#kernel-view").isVisible(), true);
     assert.deepEqual(apiRequests, []);
     await page.unroute("**/api/**");
 
@@ -126,6 +149,36 @@ test("browser investigation controls, frozen sessions and demo isolation", { ski
     await page.locator("#traffic-error").filter({ hasText: "lifetime ended or changed" }).waitFor();
     assert.equal(mutations.length, mutationCount, "PID reuse must not silently retarget capture");
     assert.equal(await page.locator("#traffic-report").textContent(), frozen);
+
+    let releaseKernel;
+    let startKernel;
+    const kernelStarted = new Promise((resolve) => { startKernel = resolve; });
+    const kernelRelease = new Promise((resolve) => { releaseKernel = resolve; });
+    await page.route("**/api/kernel-types?*", async (route) => {
+      const name = new URL(route.request().url()).searchParams.get("name");
+      if (name === "task_struct") { startKernel(); await kernelRelease; }
+      const data = structuredClone(kernelExamples[name]);
+      if (!data) return route.fulfill({ status: 422, json: { error: "Explicit pahole failure; no layout" } });
+      if (name === "inode") data.members[0].declaration = '<img src=x onerror="window.kernelInjection=true">';
+      return route.fulfill({ json: data });
+    });
+    await page.locator('.nav-item[data-view="kernel"]').click();
+    assert.equal(await page.locator("#kernel-content").isVisible(), false, "live inspection must be explicit, not a demo fallback");
+    await page.locator("#kernel-load").click();
+    await kernelStarted;
+    await page.locator('[data-kernel-type="inode"]').first().click();
+    await page.locator("#kernel-current").filter({ hasText: "inode" }).waitFor();
+    const oldResponse = page.waitForResponse((response) => response.url().endsWith("kernel-types?name=task_struct"));
+    releaseKernel();
+    await oldResponse;
+    assert.match(await page.locator("#kernel-current").textContent(), /inode/);
+    assert.equal(await page.locator("#kernel-layout").textContent(), kernelExamples.inode.command.stdout);
+    assert.equal(await page.locator("#kernel-member-rows img").count(), 0);
+    assert.equal(await page.evaluate(() => window.kernelInjection), undefined);
+    await page.locator("#kernel-type-name").fill("missing_type");
+    await page.locator("#kernel-load").click();
+    await page.locator("#kernel-error").filter({ hasText: "Explicit pahole failure" }).waitFor();
+    assert.equal(await page.locator("#kernel-content").isVisible(), false);
     assert.deepEqual(errors, []);
   } finally {
     if (browser) await browser.close();

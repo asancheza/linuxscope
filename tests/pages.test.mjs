@@ -10,6 +10,24 @@ const context = { window: {}, structuredClone };
 vm.runInNewContext(source, context);
 const demo = context.window.LinuxScopeDemo;
 vm.runInNewContext(await readFile(new URL("web/health-catalog.js", root), "utf8"), context);
+vm.runInNewContext(await readFile(new URL("web/kernel-types-examples.js", root), "utf8"), context);
+
+test("kernel examples preserve recorded native layouts, not fabricated live objects", () => {
+  const examples = context.window.LinuxScopeKernelTypeExamples;
+  for (const name of ["task_struct", "mm_struct", "files_struct", "file", "inode", "dentry", "sock"]) {
+    const report = examples[name];
+    assert.equal(report.type_name, name);
+    assert.ok(BigInt(report.size_bytes) > 0n);
+    assert.equal(report.command.successful, true);
+    assert.equal(report.command.output_truncated, false);
+    assert.match(report.command.stdout, new RegExp(`struct ${name} \\{`));
+    assert.equal(report.source.path, "/sys/kernel/btf/vmlinux");
+    assert.match(report.limitations.join(" "), /no live object values/);
+    for (const member of report.members) assert.equal(Object.hasOwn(member, "value"), false);
+  }
+  assert.ok(examples.task_struct.members.some((member) => member.referenced_type === "mm_struct"));
+  assert.ok(examples.task_struct.members.some((member) => member.referenced_type === "files_struct"));
+});
 
 test("demo observations are explicit, consistent and independent", () => {
   const state = demo.snapshot(demo.defaultPid);

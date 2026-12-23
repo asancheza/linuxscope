@@ -4,6 +4,7 @@ pub mod collector;
 pub mod cpu;
 pub mod debugger;
 pub mod health;
+pub mod kernel_types;
 pub mod lab;
 pub mod memory;
 pub mod model;

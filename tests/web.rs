@@ -67,6 +67,7 @@ fn serves_embedded_assets_and_rejects_foreign_browser_access() {
                 "/",
                 "/app.js",
                 "/demo-data.js",
+                "/kernel-types-examples.js",
                 "/health.js",
                 "/health-catalog.js",
                 "/style.css",
@@ -126,6 +127,67 @@ fn serves_embedded_assets_and_rejects_foreign_browser_access() {
                 .await
                 .unwrap();
             assert_eq!(response.status(), StatusCode::OK);
+        });
+}
+
+#[test]
+fn kernel_types_accept_only_names_and_preserve_read_only_origin_protection() {
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap()
+        .block_on(async {
+            for (method, path, origin, expected) in [
+                (
+                    "GET",
+                    "/api/kernel-types?name=task_struct&source=/etc/passwd",
+                    None,
+                    StatusCode::BAD_REQUEST,
+                ),
+                (
+                    "GET",
+                    "/api/kernel-types?name=task_struct&command=sh",
+                    None,
+                    StatusCode::BAD_REQUEST,
+                ),
+                (
+                    "GET",
+                    "/api/kernel-types?name=file%3A%2F%2Ftypes",
+                    None,
+                    StatusCode::UNPROCESSABLE_ENTITY,
+                ),
+                (
+                    "GET",
+                    "/api/kernel-types?name=--reorganize",
+                    None,
+                    StatusCode::UNPROCESSABLE_ENTITY,
+                ),
+                (
+                    "GET",
+                    "/api/kernel-types?name=task_struct",
+                    Some("https://foreign.example"),
+                    StatusCode::FORBIDDEN,
+                ),
+                (
+                    "POST",
+                    "/api/kernel-types?name=task_struct",
+                    None,
+                    StatusCode::METHOD_NOT_ALLOWED,
+                ),
+            ] {
+                let mut request = Request::builder()
+                    .method(method)
+                    .uri(path)
+                    .header("host", "127.0.0.1:8080");
+                if let Some(origin) = origin {
+                    request = request.header("origin", origin);
+                }
+                let response = router()
+                    .oneshot(request.body(Body::empty()).unwrap())
+                    .await
+                    .unwrap();
+                assert_eq!(response.status(), expected, "{method} {path}");
+            }
         });
 }
 

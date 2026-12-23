@@ -21,8 +21,9 @@ const views = {
   resolver: ["Resolver / DNS", "From naming policy to wire evidence", "Inspect the selected process's NSS, hosts and resolver configuration without issuing a DNS query."],
   boot: ["Boot → services", "From boot evidence to a running process", "Separate firmware/GRUB gaps from current-kernel, namespace PID1 and available service evidence."],
   health: ["Health / Warnings", "Evidence first. Conclusions second.", "Investigate bounded observations, understand their limits and follow safe verification steps."],
+  kernel: ["Kernel Types", "Inside the kernel's data structures", "Inspect type layouts, follow named member types and distinguish metadata from live objects."],
 };
-const viewKeys = { overview: "1", processes: "2", descriptors: "3", graph: "4", sockets: "5", learn: "6", lab: "7", threads: "8", binary: "9", memory: "M", disk: "D", traffic: "N", trace: "T", resolver: "L", boot: "B", health: "H" };
+const viewKeys = { overview: "1", processes: "2", descriptors: "3", graph: "4", sockets: "5", learn: "6", lab: "7", threads: "8", binary: "9", memory: "M", disk: "D", traffic: "N", trace: "T", resolver: "L", boot: "B", health: "H", kernel: "K" };
 const resourcePanels = {
   health: { endpoint: "health", render: renderHealth, error: "health-error", identityQuery: true },
   threads: { endpoint: "cpu", render: renderCpu, error: "cpu-error" },
@@ -43,6 +44,22 @@ const gib = (value) => (value / 1073741824).toFixed(1);
 let toastTimeout;
 const sessions = { traffic: null, trace: null };
 const sessionBusy = new Set();
+let kernelReport = null;
+let kernelRequest = 0;
+const kernelHistory = [];
+const kernelTypeNotes = {
+  task_struct: "Linux represents each schedulable task (thread) with a task_struct. Threads can share an address space and descriptor table; a process is not simply one copy of every resource.",
+  mm_struct: "Metadata for a user virtual address space, potentially shared by threads. It is not the process's RAM contents; kernel threads can have no user mm.",
+  files_struct: "A descriptor-table wrapper that tasks may share. Descriptor entries refer to struct file objects; the integer FD itself is process/table-local.",
+  fdtable: "The descriptor lookup table and related bitmaps. Inspecting its type does not enumerate a process's open descriptors.",
+  file: "The kernel's open-file state: the open file description, not the FD number or pathname. dup and fork can create descriptors referring to the same struct file.",
+  inode: "Filesystem-object metadata, not its name or an individual open. Different struct file objects can refer to the same inode; identity also needs filesystem/device context.",
+  dentry: "A cached name/parent relationship used in pathname lookup. Names and filesystem objects are distinct; a negative dentry can cache a missing name.",
+  socket: "A VFS-facing socket wrapper linking descriptor/file context to networking state. A type layout does not establish exclusive process ownership.",
+  sock: "Core networking socket state, distinct from struct socket and protocol-specific extensions. A pointer to sock is not the packet payload.",
+  sk_buff: "Network-buffer metadata. Buffer sharing, fragmentation and offloads mean one buffer need not correspond to one complete wire packet.",
+  vm_area_struct: "Metadata for a virtual address region. A mapping's extent and permissions do not prove that its pages are resident in RAM.",
+};
 
 function renderEvidence(container, value) {
   container.replaceChildren();
@@ -295,9 +312,10 @@ function setView(view) {
   text("page-title", title);
   text("subtitle", subtitle);
   const educational = view === "learn" || view === "lab";
+  const typeContext = view === "kernel";
   text("eyebrow", educational ? "UNDERSTAND LINUX" : "LINUX WORKSPACE");
-  $("stats").hidden = educational;
-  $("context-toolbar").hidden = educational;
+  $("stats").hidden = educational || typeContext;
+  $("context-toolbar").hidden = educational || typeContext;
   text("context-note", view === "threads" ? "Logical CPUs are not necessarily physical cores"
     : view === "binary" ? "Static inspection, not a running debugger"
     : view === "memory" ? "Virtual mappings, process rollup and bounded per-region residency are separate observations"
@@ -317,14 +335,16 @@ function setView(view) {
   $("resolver-view").hidden = view !== "resolver";
   $("boot-view").hidden = view !== "boot";
   $("health-view").hidden = view !== "health";
+  $("kernel-view").hidden = !typeContext;
   $("overview-insight").hidden = view !== "overview";
-  $("warnings-panel").hidden = educational;
-  $("refresh").hidden = educational;
-  $("open-graph").hidden = educational || view === "graph";
+  $("warnings-panel").hidden = educational || typeContext;
+  $("refresh").hidden = educational || typeContext;
+  $("open-graph").hidden = educational || typeContext || view === "graph";
   document.body.classList.remove("menu-open");
   $("menu-toggle").setAttribute("aria-expanded", "false");
   resourcePanels[view]?.render(null);
   if ((resourcePanels[view] || resourcePanels[previousView]) && state.snapshot) refresh();
+  if (typeContext && demo && !kernelReport && !$("kernel-load").disabled) loadKernelType();
 }
 
 function selectProcess(pid) {
@@ -621,6 +641,95 @@ async function loadBoot() {
     $("boot-error").hidden = false;
     text("boot-error", error.message);
   } finally { $("boot-load").disabled = false; }
+}
+
+function renderKernelMembers() {
+  const query = $("kernel-member-filter").value.trim().toLowerCase();
+  const members = (kernelReport?.members ?? []).filter((member) => `${member.declaration} ${member.offset}`.toLowerCase().includes(query));
+  $("kernel-member-rows").replaceChildren();
+  text("kernel-member-count", `${members.length} / ${kernelReport?.members.length ?? 0}`);
+  $("kernel-members-empty").hidden = members.length !== 0;
+  for (const member of members) {
+    const row = el("tr");
+    [member.declaration, member.offset, member.size_bytes].forEach((value) => cell(row, value, "mono"));
+    const link = el("td");
+    if (member.referenced_type) {
+      const button = el("button", "text-button mono", member.referenced_type);
+      button.dataset.kernelType = member.referenced_type;
+      button.title = "Inspect this type's layout, not a pointer value";
+      button.addEventListener("click", () => loadKernelType(member.referenced_type));
+      link.append(button);
+    }
+    row.append(link);
+    $("kernel-member-rows").append(row);
+  }
+}
+
+function renderKernel(report) {
+  kernelReport = report;
+  $("kernel-content").hidden = !report;
+  $("kernel-layout").replaceChildren();
+  $("kernel-meta").replaceChildren();
+  if (!report) { renderKernelMembers(); return; }
+  text("kernel-current", `struct / union ${report.type_name}`);
+  text("kernel-type-note", kernelTypeNotes[report.type_name] ?? "A named type from this debug source. Its presence does not identify a live object or prove which process uses it.");
+  for (const [label, value] of [
+    ["Type size", report.size_bytes == null ? "Unavailable; inspect full layout" : `${report.size_bytes} bytes (not allocated RAM)`],
+    ["Debug source", `${report.source.path} · ${report.source.format.toUpperCase()} · ${report.source.file_bytes} bytes`],
+    ["Collector kernel", `${report.collector_kernel_release} · ${report.collector_architecture} (not independent offline-source architecture verification)`],
+    ["Tool", `pahole ${report.tool_version}`],
+    ["Observed at", `${report.captured_unix_ms} UNIX ms${demo ? " · recorded example, not now" : ""}`],
+    ["Kernel match", report.source.relationship_to_running_kernel],
+  ]) $("kernel-meta").append(el("dt", "", label), el("dd", "mono", value));
+  text("kernel-warning", report.warnings.length ? `PARTIAL / ${report.warnings.join(" ")}` : "No tool diagnostics recorded. This is still metadata, not evidence of live values or a healthy system.");
+  text("kernel-status", `${demo ? "RECORDED EXAMPLE / NOT YOUR KERNEL" : "READ-ONLY TYPE METADATA"} / ${report.type_name} / ${report.warnings.length ? "Tool diagnostics: partial evidence" : "Layout loaded"} / independent of selected PID`);
+  for (const line of report.command.stdout.split(/(?<=\n)/)) {
+    const span = el("span", /hole|padding|cacheline/.test(line) ? "kernel-layout-note" : "", line);
+    $("kernel-layout").append(span);
+  }
+  const { stdout, ...command } = report.command;
+  renderEvidence($("kernel-evidence"), { source: report.source, command, warnings: report.warnings, limitations: report.limitations });
+  renderKernelMembers();
+}
+
+async function loadKernelType(name = $("kernel-type-name").value, previous = false) {
+  const selected = name.trim();
+  const request = ++kernelRequest;
+  $("kernel-type-name").value = selected;
+  $("kernel-member-filter").value = "";
+  $("kernel-error").hidden = true;
+  renderKernel(null);
+  $("kernel-load").disabled = true;
+  $("kernel-back").disabled = true;
+  text("kernel-status", `Loading ${selected || "type"} layout metadata; no live objects are read.`);
+  try {
+    if (!/^[A-Za-z_][A-Za-z0-9_]{0,127}$/.test(selected)) throw new Error("Enter one C type identifier, not a path, option or list.");
+    let report;
+    if (demo) {
+      const recorded = window.LinuxScopeKernelTypeExamples?.[selected];
+      if (!recorded) throw new Error("This type has no recorded demo example. Run LinuxScope on Linux to inspect your debug source; no native endpoint was called.");
+      report = structuredClone(recorded);
+    } else report = await api(`kernel-types?name=${encodeURIComponent(selected)}`);
+    if (request !== kernelRequest || state.view !== "kernel") return;
+    if ($("kernel-type-name").value.trim() !== selected) {
+      text("kernel-status", "Type name changed while loading. Inspect the new name explicitly."); return;
+    }
+    if (report.type_name !== selected) throw new Error("Returned layout belongs to a different type; discarded.");
+    renderKernel(report);
+    if (previous) kernelHistory.pop();
+    else if (kernelHistory.at(-1) !== selected) kernelHistory.push(selected);
+    if (kernelHistory.length > 20) kernelHistory.shift();
+  } catch (error) {
+    if (request !== kernelRequest || state.view !== "kernel") return;
+    text("kernel-error", `Inspection unavailable. ${error.message}`);
+    $("kernel-error").hidden = false;
+    text("kernel-status", "No layout available for this request. No fallback or live memory read was performed.");
+  } finally {
+    if (request === kernelRequest) {
+      $("kernel-load").disabled = false;
+      $("kernel-back").disabled = kernelHistory.length < 2;
+    }
+  }
 }
 
 function renderBinary(report) {
@@ -941,6 +1050,13 @@ function openSearch() {
 
 all("[data-view]").forEach((button) => button.addEventListener("click", () => setView(button.dataset.view)));
 $("boot-load").addEventListener("click", loadBoot);
+$("kernel-type-form").addEventListener("submit", (event) => { event.preventDefault(); loadKernelType(); });
+$("kernel-member-filter").addEventListener("input", renderKernelMembers);
+$("kernel-back").addEventListener("click", () => {
+  if (kernelHistory.length < 2) return;
+  loadKernelType(kernelHistory.at(-2), true);
+});
+all("[data-kernel-type]").forEach((button) => button.addEventListener("click", () => loadKernelType(button.dataset.kernelType)));
 $("traffic-scope").addEventListener("change", () => {
   const endpoint = $("traffic-scope").value === "namespace_endpoint";
   $("traffic-endpoint-controls").hidden = !endpoint;
@@ -1020,6 +1136,7 @@ document.addEventListener("keydown", (event) => {
   else if (event.key.toLowerCase() === "l") setView("resolver");
   else if (event.key.toLowerCase() === "b") setView("boot");
   else if (event.key.toLowerCase() === "h") setView("health");
+  else if (event.key.toLowerCase() === "k") setView("kernel");
   else if (event.key === "?") $("shortcut-dialog").showModal();
   else if (["ArrowDown", "ArrowUp"].includes(event.key) && ["overview", "processes"].includes(state.view)) {
     event.preventDefault();

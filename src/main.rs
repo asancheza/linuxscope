@@ -1,8 +1,8 @@
 use anyhow::Result;
 use clap::{Parser, Subcommand};
 use linuxscope::{
-    FD_EXPLANATION, binary, boot, collector, cpu, debugger, health, lab, memory, resolver, storage,
-    tracing, traffic, tui, web,
+    FD_EXPLANATION, binary, boot, collector, cpu, debugger, health, kernel_types, lab, memory,
+    resolver, storage, tracing, traffic, tui, web,
 };
 use std::ffi::OsString;
 use std::net::SocketAddr;
@@ -85,6 +85,16 @@ enum Command {
         path: Option<PathBuf>,
         #[arg(long)]
         pid: Option<u32>,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Inspect one kernel struct/union layout with installed pahole, never live object values
+    KernelType {
+        name: String,
+        #[arg(long)]
+        source: Option<PathBuf>,
+        #[arg(long, value_enum, default_value_t = kernel_types::DebugFormat::Btf)]
+        format: kernel_types::DebugFormat,
         #[arg(long)]
         json: bool,
     },
@@ -178,6 +188,11 @@ enum Command {
         /// Permit explicit bounded strace/perf attachment POSTs
         #[arg(long)]
         enable_tracing: bool,
+        /// Trusted BTF/DWARF source; HTTP never accepts file paths (default: running-kernel BTF)
+        #[arg(long)]
+        kernel_types_source: Option<PathBuf>,
+        #[arg(long, value_enum, default_value_t = kernel_types::DebugFormat::Btf)]
+        kernel_types_format: kernel_types::DebugFormat,
     },
     /// Explain an internals concept (available without Linux)
     Explain {
@@ -421,12 +436,48 @@ fn main() -> Result<()> {
             storage_root,
             enable_capture,
             enable_tracing,
+            kernel_types_source,
+            kernel_types_format,
         } => web::run(web::WebOptions {
             listen,
             storage_root,
             enable_capture,
             enable_tracing,
+            kernel_types_source,
+            kernel_types_format,
         }),
+        Command::KernelType {
+            name,
+            source,
+            format,
+            json,
+        } => {
+            let report =
+                kernel_types::Inspector::new(kernel_types::Source::configured(source, format)?)
+                    .inspect(&name)?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&report)?);
+            } else {
+                println!(
+                    "TYPE LAYOUT ONLY / {} / pahole {}",
+                    name,
+                    report.tool_version.escape_debug()
+                );
+                println!(
+                    "Source: {} ({:?})",
+                    report.source.path.escape_debug(),
+                    report.source.format
+                );
+                println!("{}", report.source.relationship_to_running_kernel);
+                for line in report.command.stdout.lines() {
+                    println!("{}", line.replace('\t', "    ").escape_debug());
+                }
+                for note in report.warnings.iter().chain(&report.limitations) {
+                    println!("Note: {}", note.escape_debug());
+                }
+            }
+            Ok(())
+        }
         Command::Capture {
             pid,
             socket_inode,
