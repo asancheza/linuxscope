@@ -76,6 +76,70 @@ window.LinuxScopeDemo = (() => {
 
   return {
     defaultPid: 2481,
+    health(pid) {
+      const selected = pid == null ? null : inspection(pid);
+      const captured = "1797970560000";
+      const mount = this.storage().mounts[0];
+      const freePercent = Number(mount.free_inodes) / Number(mount.total_inodes) * 100;
+      const evidence = (source, scope, values, interval_ms = null) => ({
+        source: `ILLUSTRATIVE FIXTURE / ${source}`, scope, values, observed_unix_ms: captured, interval_ms,
+      });
+      const inodeEvidence = evidence("same Storage Explorer fixture, not statvfs", "demo mount / · device 252:1", {
+        total_inodes: mount.total_inodes, free_inodes: mount.free_inodes,
+        free_percent: freePercent.toFixed(2), policy_remaining_percent_lte: "5",
+        warning_policy: "valid inode accounting; remaining <= total / 20; not exhaustion",
+        available_bytes: mount.available_bytes, free_bytes: mount.free_bytes,
+      });
+      const observations = [inodeEvidence];
+      const findings = [{
+        id: "demo-inode-headroom", severity: "warning", concept_id: "inodes",
+        title: "Illustrative / filesystem: low inode headroom, blocks still available",
+        evidence: [inodeEvidence],
+        interpretation: `${mount.free_inodes} of ${mount.total_inodes} inodes remain (${freePercent.toFixed(2)}%). This example meets the native <=5% headroom policy, not exhaustion.`,
+        hypotheses: ["Many small files can consume inode slots before data blocks; this fixture does not establish a cause."],
+        limitations: ["No write failure, file inventory, quota query or trend is observed.", "A positive inode count is not inode exhaustion."],
+        next_steps: ["Compare free inodes and available blocks on this same filesystem; inspect the related concept and guided case."],
+        do_not: ["Do not delete files or run recursive scans from this warning."],
+      }];
+      if (selected) {
+        const deleted = selected.descriptors.filter((fd) => fd.unlinked);
+        const observed = evidence("same descriptor fixture, not procfs", `demo PID ${pid} / start ${selected.process.start_ticks}`, {
+          descriptor_count: String(selected.descriptors.length), fd_soft_limit: selected.fd_soft_limit,
+          deleted_descriptor_count: String(deleted.length),
+          deleted_descriptor_numbers: deleted.map((fd) => fd.fd).join(", "),
+          reclaimable_bytes: "Unknown; no invented byte estimate",
+        });
+        observations.push(observed);
+        if (deleted.length) findings.push({
+          id: "demo-deleted-open", severity: "info", concept_id: "deleted-open",
+          title: "Illustrative process still references an unlinked file",
+          evidence: [observed], interpretation: "FDs 3 and 8 reference the same deleted device/inode target. Unlink removes a name, not all open references.",
+          hypotheses: ["Log rotation is a possible explanation, not an observed event."],
+          limitations: ["Matching inode/offset does not prove a shared OFD.", "The fixture does not measure allocated or reclaimable bytes."],
+          next_steps: ["Inspect the existing descriptor rows and compare device/inode identity."],
+          do_not: ["Do not close descriptors, restart processes or infer recoverable bytes."],
+        });
+      }
+      const ids = ["inodes", "space-quotas", "deleted-open", "fd-ofd", "memory", "cpu", "io", "tcp", "process-states", "permissions"];
+      return structuredClone({
+        schema_version: 1, captured_unix_ms: captured, interval_ms: 200,
+        target: selected ? { pid, start_ticks: String(selected.process.start_ticks), pid_namespace: "illustrative", network_namespace: "illustrative" } : null,
+        findings, observations,
+        coverage: ids.map((concept_id) => ({
+          concept_id, scope: "Fixed illustrative fixture, not native collection",
+          status: ["inodes", "space-quotas"].includes(concept_id) ? "partial"
+            : ["deleted-open", "fd-ofd", "tcp"].includes(concept_id) ? (selected ? "partial" : "not_selected")
+              : concept_id === "permissions" ? "unknown" : "unsupported",
+          detail: ["inodes", "space-quotas"].includes(concept_id)
+            ? "Existing mount fixture only. Quotas and actual errno evidence are not collected."
+            : ["deleted-open", "fd-ofd", "tcp"].includes(concept_id)
+              ? (selected ? "Selected-process fixture only. No live kernel or historical trace evidence." : "Select an illustrative process for its existing descriptor/socket fixture.")
+              : "This demo health report makes no assessment in this category. Guided cases remain static educational content.",
+        })),
+        limitations: ["No host is contacted. All values are fixed illustrative data shared with existing demo panels.",
+          "The ten guided investigations are not ten detected incidents. Partial coverage is not healthy."],
+      });
+    },
     resolver(pid) {
       const process = processes.find((entry) => entry.pid === pid);
       if (!process) throw new Error(`PID ${pid} is not in the demo dataset`);
