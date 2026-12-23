@@ -3,6 +3,7 @@ pub mod boot;
 pub mod collector;
 pub mod cpu;
 pub mod debugger;
+pub mod health;
 pub mod lab;
 pub mod memory;
 pub mod model;

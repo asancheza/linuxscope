@@ -10,6 +10,7 @@ use std::{
 mod cgroup;
 use crate::resource_io;
 pub use cgroup::CgroupMemory;
+pub(crate) use cgroup::{HealthCgroup, collect_health};
 
 #[derive(Debug, Serialize)]
 pub struct MemoryReport {
@@ -390,7 +391,7 @@ fn read_regions(reader: impl Read, limits: MemoryLimits) -> Result<RegionReport>
     Ok(result)
 }
 
-fn parse_bytes(text: &str, keys: &[&str]) -> Result<BTreeMap<String, String>> {
+pub(crate) fn parse_bytes(text: &str, keys: &[&str]) -> Result<BTreeMap<String, String>> {
     let mut values = BTreeMap::new();
     for line in text.lines() {
         let Some((key, rest)) = line.split_once(':') else {

@@ -195,6 +195,62 @@ fn parse_events(text: &str) -> Result<BTreeMap<String, String>> {
     Ok(values)
 }
 
+#[derive(Debug)]
+pub(crate) struct HealthCgroup {
+    pub scope: String,
+    pub identity: (u64, u64),
+    pub files: BTreeMap<String, String>,
+    pub warnings: Vec<String>,
+}
+
+/// Reuse the namespace-aware resolver and descriptor-rooted reads for health sampling.
+pub(crate) fn collect_health(membership: &str, mounts: &str) -> Result<HealthCgroup> {
+    use std::os::unix::fs::MetadataExt;
+    let location = resolve(membership, mounts)?;
+    let root = Root::new(&location.mountpoint)?;
+    let meta = root.open(&location.relative, true)?.metadata()?;
+    let mut report = HealthCgroup {
+        scope: format!(
+            "cgroup-v2 membership={} mount={} root={}",
+            location.membership.display(),
+            location.mountpoint.display(),
+            location.root.display()
+        ),
+        identity: (meta.dev(), meta.ino()),
+        files: BTreeMap::new(),
+        warnings: Vec::new(),
+    };
+    for name in [
+        "memory.current",
+        "memory.max",
+        "memory.high",
+        "memory.swap.current",
+        "memory.swap.max",
+        "memory.events",
+        "memory.events.local",
+        "memory.pressure",
+        "cpu.max",
+        "cpu.stat",
+        "cpu.pressure",
+        "cpuset.cpus.effective",
+    ] {
+        match root
+            .open(&location.relative.join(name), false)
+            .and_then(|file| read_file(file, 16384))
+        {
+            Ok(text) => {
+                report.files.insert(name.into(), text);
+            }
+            Err(error) => report.warnings.push(format!("{name}: {error:#}")),
+        }
+    }
+    let after = root.open(&location.relative, true)?.metadata()?;
+    if report.identity != (after.dev(), after.ino()) {
+        bail!("cgroup directory identity changed during health collection");
+    }
+    Ok(report)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -101,7 +101,7 @@ pub fn inspect(interval: Duration) -> Result<StorageReport> {
     })
 }
 
-fn parse_diskstats(text: &str) -> Result<Counters> {
+pub(crate) fn parse_diskstats(text: &str) -> Result<Counters> {
     let mut result = BTreeMap::new();
     for line in text.lines() {
         let fields: Vec<_> = line.split_whitespace().collect();
@@ -154,7 +154,7 @@ fn unescape(path: &str) -> String {
         .replace("\\134", "\\")
 }
 
-fn parse_mount(line: &str) -> Result<Mount> {
+pub(crate) fn parse_mount(line: &str) -> Result<Mount> {
     let (prefix, suffix) = line
         .split_once(" - ")
         .context("invalid mountinfo separator")?;
@@ -179,7 +179,7 @@ fn parse_mount(line: &str) -> Result<Mount> {
     })
 }
 
-fn fill_capacity(mount: &mut Mount) {
+pub(crate) fn fill_capacity(mount: &mut Mount) {
     if !matches!(
         mount.fs_type.as_str(),
         "ext2"
