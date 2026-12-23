@@ -3,7 +3,7 @@
 // Static teaching material. Commands and diagrams are never executed or live evidence.
 window.LinuxScopeCourse = {
   title: "Linux internals: from mental models to evidence",
-  introduction: "Follow a request from a user program into the kernel, through tasks, memory, files and networking. Then use that model to investigate a symptom without confusing a measurement with its explanation.",
+  introduction: "Follow a machine from firmware and kernel startup to PID 1, an ELF executable and a running workload. Learn how tasks, scheduling, memory, files, networking and isolation interact, then investigate symptoms without confusing a measurement with its explanation.",
   safety: "Commands are reading suggestions, never executed by this course. $$ means your current shell; replace PID, TID, FD, PATH and MOUNT only with authorized targets. Tools may be absent or access denied. Even read-only inspection can have overhead or block on a remote filesystem; keep the scope small. Opening an evidence view can collect read-only observations, but capture, tracing, scans and native pahole inspection still require their explicit controls. Previously started capture/trace sessions can continue until their own stop or limit; opening the course does not stop them. The public demo is illustrative or recorded, never your machine.",
   modules: [
     {
@@ -48,7 +48,7 @@ window.LinuxScopeCourse = {
           concept: "fd-ofd",
         },
         {
-          id: "boot-elf", title: "From boot to exec and the dynamic loader",
+          id: "boot-elf", title: "The whole path: boot to a running program",
           outcome: "Connect boot stages, a service manager and an executable without confusing their boundaries.",
           model: [
             "Firmware and a bootloader arrange to load the kernel and usually an initramfs. The kernel initializes enough infrastructure to start early user space. An initramfs is therefore not all kernel execution: its programs can prepare the real root filesystem before the eventual init/service manager runs.",
@@ -63,14 +63,282 @@ window.LinuxScopeCourse = {
           pitfalls: ["Namespace PID 1 need not be the host's service manager.", "The ELF entry point, main and the first instruction after all runtime initialization are not necessarily the same place."],
           question: { prompt: "A container shows PID 1 as an application instead of systemd. Does this mean the kernel skipped the normal boot process?", answer: "No. The container shares a running kernel while presenting a different PID namespace. Inspect the namespace and current-boot scope before making a host-boot claim. Absence of systemd evidence in the container does not reconstruct or disprove the host's firmware, bootloader or early-user-space history." },
         },
+        {
+          id: "interrupts-exceptions", title: "Interrupts, exceptions and deferred work",
+          outcome: "Distinguish asynchronous device events from synchronous faults and syscall entry.",
+          model: [
+            "A hardware interrupt notifies a CPU about an event such as a timer or device completion. An exception arises from the current instruction stream, for example a page fault. A syscall is an intentional request for kernel service. These are different entry paths; none is automatically a switch to a different process.",
+            "Linux separates work that must happen promptly from work that can be deferred. Hard-interrupt context has restrictions that ordinary process context does not, including restrictions on sleeping; threaded handlers and other deferred mechanisms have different execution rules. Interrupt and softirq counters measure occurrences, not the latency or cost of every event.",
+          ],
+          diagram: "device / timer ----> interrupt entry --+\ninstruction fault -> exception entry --+--> kernel handling\nsyscall instruction -> service entry --+         |\n                                      return / schedule / deferred work",
+          observe: { view: "threads", steps: ["Compare interval CPU categories with per-thread execution.", "Use terminal interrupt counters only as additional scoped observations, not as a feature the thread view already measures."], limit: "The UI does not provide interrupt-handler stacks, per-IRQ durations or a complete softirq execution timeline." },
+          commands: [
+            { text: "head -n 16 /proc/interrupts", note: "Read visible counters where available; containers can expose an empty or restricted interface." },
+            { text: "head -n 12 /proc/softirqs", note: "Totals need interval deltas. A count alone does not establish CPU cost." },
+          ],
+          pitfalls: ["A high interrupt count is not automatically an interrupt storm.", "Interrupt context and a kernel thread are not interchangeable execution contexts."],
+          question: { prompt: "Network interrupt counts rise during a slowdown. Has interrupt handling been proven to consume the missing request time?", answer: "No. Match the interval, CPU accounting and workload scope, then investigate actual execution or stall cost if authorized. More completed packets can legitimately produce more events. Counts alone do not measure handler duration, queueing or request causality." },
+        },
+        {
+          id: "kernel-interfaces", title: "procfs, sysfs and device interfaces",
+          outcome: "Recognize kernel-generated interfaces without treating them as ordinary saved files.",
+          model: [
+            "/proc exposes process and system interfaces, while /sys exposes structured kernel object, device and subsystem information. Much of their content is generated when read, not stored as ordinary disk-file contents. Visibility and permissions depend on the observer, namespace, mount and kernel configuration.",
+            "/dev contains device nodes and other entries; opening a device can invoke driver behavior rather than read passive text. ioctl is an operation-specific interface on a descriptor, not a generic safe inspection command. Some procfs/sysfs nodes are writable controls. Read-only intent therefore requires choosing documented interfaces, not indiscriminately opening every path.",
+          ],
+          diagram: "documented interface       kernel subsystem\n/proc/PID/status --------> task information\n/sys/class/... ---------> device / object model\n/dev/<node> + operation -> driver behavior\n\nA filesystem-looking path need not be a passive disk file",
+          observe: { view: "boot", steps: ["Read source paths alongside current-kernel evidence.", "Distinguish absent, denied and unsupported interfaces from an observed empty result."], limit: "The boot view reads selected documented sources; it is not a browser for arbitrary device operations or kernel controls." },
+          commands: [
+            { text: "cat /proc/version", note: "Read kernel build text; this does not independently verify every module or debug source." },
+            { text: "ls /sys/class", note: "List available interface classes without writing their attributes or opening device nodes." },
+          ],
+          pitfalls: ["Do not recursively cat /dev, /proc or /sys as a discovery strategy.", "An interface missing inside a container does not prove the host kernel lacks the feature."],
+          question: { prompt: "A path under /sys looks like a small file. Is writing a value there equivalent to editing a harmless local note?", answer: "No. It can change live kernel or device policy. Identify the documented attribute and its semantics first; this course suggests selected reads only. A filesystem representation does not make an operation passive or reversible." },
+        },
+        {
+          id: "drivers-devices", title: "Devices, drivers, modules and udev",
+          outcome: "Separate device identity, driver code and user-space device management.",
+          model: [
+            "A character or block device node carries a device number that routes operations to the relevant kernel implementation. The node is not the physical device itself. A driver can be built into the kernel or supplied by a loadable module, and one module need not correspond one-to-one with one physical device.",
+            "The kernel device model is exposed through sysfs and emits events. User-space managers such as udev can respond with permissions, names and symlinks. Removing a name, unloading a module and disconnecting hardware are different operations with different consequences. A virtual machine or container may show only a limited device view.",
+          ],
+          diagram: "application -> device FD -> kernel driver -> device / virtual backend\n                    ^              ^\n              /dev node       built-in or module\n                    ^\n             user-space device policy / udev",
+          observe: { view: "disk", steps: ["Compare a block-device inventory with filesystem and mount evidence.", "Keep the device layer separate from the filesystem path where an application operates."], limit: "Storage observations do not reconstruct driver probe history, all device events or a complete hardware topology." },
+          commands: [
+            { text: "ls -l /dev/null", note: "Inspect the node's metadata and device numbers without issuing a device operation." },
+            { text: "ls /sys/class/block", note: "List the visible block-device class, not an assurance of host-wide visibility." },
+          ],
+          pitfalls: ["An absent module entry does not rule out a built-in driver.", "A device node's existence does not prove that the underlying device is operational."],
+          question: { prompt: "A block device appears in sysfs but no expected friendly symlink exists under /dev. Is kernel driver failure established?", answer: "No. Check the actual device identity, node visibility and user-space naming policy in the correct context. A missing udev-created name can be separate from driver discovery. Do not unload drivers or recreate nodes merely to test that hypothesis." },
+        },
       ],
     },
     {
-      id: "tasks", title: "2. Tasks, lifetimes and communication",
+      id: "boot", title: "2. From firmware to the first user process",
+      outcome: "Explain BIOS/UEFI, boot selection, kernel initialization, early user space and PID 1 as distinct stages.",
+      references: [
+        { label: "Kernel boot parameters", url: "https://docs.kernel.org/admin-guide/kernel-parameters.html" },
+        { label: "initramfs and rootfs", url: "https://docs.kernel.org/filesystems/ramfs-rootfs-initramfs.html" },
+        { label: "PID namespace init semantics", url: "https://man7.org/linux/man-pages/man7/pid_namespaces.7.html" },
+        { label: "systemd boot sequence", url: "https://www.freedesktop.org/software/systemd/man/latest/bootup.html" },
+      ],
+      lessons: [
+        {
+          id: "firmware-bios-uefi", title: "Power-on: BIOS and UEFI are different boot paths",
+          outcome: "Describe firmware's role without assuming every Linux system uses the same boot chain.",
+          model: [
+            "Firmware initializes enough of a machine to choose and start a boot path. In a traditional PC BIOS path, firmware starts boot-sector code, which commonly loads further bootloader stages. UEFI provides a firmware execution environment that can load an EFI executable selected through firmware boot policy, commonly from an EFI System Partition.",
+            "BIOS versus UEFI is not synonymous with MBR versus GPT: firmware mode and disk partition-table format are separate choices. Virtual machines can have their own firmware, and some systems boot the kernel through a direct or platform-specific path. A container does not replay firmware startup when its initial process starts.",
+          ],
+          diagram: "power-on / virtual machine start\n  +-- legacy BIOS -> boot-sector code -> further loader\n  +-- UEFI ------> selected EFI executable\n                                |\n                     loader or EFI-capable kernel\n\nContainer process startup is not another firmware boot",
+          observe: { view: "boot", steps: ["Start with the explicit firmware/bootloader evidence gaps.", "Separate current-kernel observations from claims about how firmware selected that kernel."], limit: "LinuxScope does not record POST, firmware menus, boot sectors or firmware execution history." },
+          commands: [
+            { text: "ls /sys/firmware/efi", note: "Presence can support a visible EFI-runtime context; absence in a restricted environment is not conclusive proof of BIOS boot." },
+            { text: "uname -m", note: "Identify the visible architecture before applying PC-specific boot assumptions." },
+          ],
+          pitfalls: ["Do not describe every platform as BIOS -> GRUB -> Linux.", "Firmware setup, partition format and the running kernel's namespace view are different evidence domains."],
+          question: { prompt: "A container has no /sys/firmware/efi. Can you report that the physical host booted through legacy BIOS?", answer: "No. The directory can be hidden or unavailable in the container's mount view, and the container did not perform the host boot. Establish evidence from an authorized host or VM context and retain uncertainty about the firmware path." },
+        },
+        {
+          id: "bootloader-kernel-command-line", title: "Bootloader, kernel image and boot arguments",
+          outcome: "Explain what a loader passes to the kernel and what the current command line proves.",
+          model: [
+            "A bootloader such as GRUB or another platform loader selects and loads a kernel image and often an initramfs, then transfers control using the platform's boot protocol. Its responsibilities differ from those of the running kernel and from those of a user-space dynamic linker. GRUB is common, not mandatory.",
+            "Kernel boot arguments can influence root-device selection, consoles, early init and many subsystem policies. /proc/cmdline exposes the current kernel's command line; it does not prove which saved loader configuration, menu entry or previous boot produced it. Parameters such as root= and init= require platform and distribution context.",
+          ],
+          diagram: "loader selection / configuration\n             |\n   kernel image + optional initramfs + arguments\n             |\n       platform boot protocol\n             |\n         kernel entry",
+          observe: { view: "boot", steps: ["Read the current command-line source and kernel release together.", "Check that unavailable loader configuration is not presented as an observed GRUB sequence."], limit: "Current command-line text is not a recording of a boot menu or proof that a configuration file on disk matches the running boot." },
+          commands: [
+            { text: "cat /proc/cmdline", note: "Read current boot arguments locally; they can contain sensitive deployment details, so do not share raw output indiscriminately." },
+            { text: "cat /proc/sys/kernel/osrelease", note: "Compare running-kernel identity with any offline image through a separately verified build context." },
+          ],
+          pitfalls: ["Changing a boot configuration is not necessary to inspect the current boot.", "The kernel loader and ELF's user-space dynamic linker are different components."],
+          question: { prompt: "A bootloader configuration names one kernel, while uname reports another. Which observation identifies the running release?", answer: "uname and the kernel's own exposed release describe the running kernel. The saved configuration may target a future boot, another entry or another root. Investigate provenance and boot selection without editing configuration or rebooting as a diagnostic shortcut." },
+        },
+        {
+          id: "kernel-startup", title: "Kernel initialization, idle tasks and kernel threads",
+          outcome: "Distinguish early kernel execution from the first user-space program.",
+          model: [
+            "After the platform entry path, Linux establishes architecture-specific execution state, memory management, scheduling, interrupts and subsystems. Details such as image decompression and initialization order depend on the image and platform. Driver initialization can span multiple stages; not every device must finish probing before early user space begins.",
+            "The initial kernel execution context becomes the boot CPU's idle context, conventionally associated with PID 0. Linux creates a task that will become user-space PID 1 and starts kernel-thread infrastructure such as kthreadd. Idle tasks and kernel threads are not ordinary ELF services launched from a shell, and namespace-visible PID numbers can hide this host-level picture.",
+          ],
+          diagram: "platform entry -> early architecture / memory setup\n                         |\n                 scheduler + kernel initialization\n                   +--> per-CPU idle contexts\n                   +--> kernel-thread infrastructure\n                   +--> task that executes user-space init",
+          observe: { view: "boot", steps: ["Read the current-kernel stage separately from the PID 1 stage.", "Compare a visible process inventory only within its stated PID namespace."], limit: "The current process list cannot reconstruct every early initcall, driver probe or past kernel thread." },
+          commands: [
+            { text: "cat /proc/uptime", note: "Read uptime/idle accounting, not a stage-by-stage boot timeline." },
+            { text: "ps -p 1,2 -o pid,ppid,stat,comm", note: "Numbers 1 and 2 have host-level conventions, but a container can present entirely different tasks or no PID 2." },
+          ],
+          pitfalls: ["PID 1 is not the first instruction executed after power-on.", "A process called kthreadd is not proof of an unrestricted host view; verify context."],
+          question: { prompt: "ps does not show PID 0. Does that mean the kernel has no idle execution context?", answer: "No. Idle tasks are special scheduler contexts and are not represented like ordinary user processes in a normal ps listing. A user-visible process table is not a complete inventory of all kernel execution contexts." },
+        },
+        {
+          id: "initramfs-root-transition", title: "initramfs: early user space and the real root",
+          outcome: "Explain how the machine can prepare storage before the final root filesystem is available.",
+          model: [
+            "An initramfs supplies an initial root filesystem, commonly unpacked from a cpio archive. Its /init is a user-space program that can load required components, discover storage and prepare the final root. The kernel does not need the final root's shell and utilities to be available before this early user space can run.",
+            "Early init normally hands over to an init program on the prepared root, often using an exec-based switch_root-style transition that preserves PID 1. Some configurations boot a usable root without an external initramfs. initrd is an older, different mechanism, although distribution tools sometimes use the names loosely.",
+          ],
+          diagram: "kernel -> initial rootfs -> /init (user space, PID 1)\n                                  |\n                         discover / prepare real root\n                                  |\n                         root handover + exec init\n                                  |\n                          final user-space startup",
+          observe: { view: "boot", steps: ["Read the initramfs stage as a model with explicit retrospective gaps.", "Compare current root/mount evidence with the current PID 1 executable, without claiming to have observed the handover."], limit: "Current mounts do not reconstruct a discarded early root or prove which early-init scripts ran." },
+          commands: [
+            { text: "head -n 8 /proc/1/mountinfo", note: "Read PID 1's visible mount context where permitted; this is current state, not the early-root history." },
+            { text: "readlink /proc/1/exe", note: "Read the current image; an earlier /init can have exec'd this program with the same PID." },
+          ],
+          pitfalls: ["An initramfs program is user-space code, even though it runs very early.", "A currently working root mount does not prove the boot never entered an early emergency shell."],
+          question: { prompt: "The final root contains all storage tools, but boot fails before mounting it. Why can those tools still be unavailable?", answer: "They are inside the filesystem that has not yet become usable. Early startup needs its own sufficient code and configuration, whether built into the kernel or available in early user space. Inspect the actual boot failure stage rather than assuming the final root's contents were accessible." },
+        },
+        {
+          id: "pid-one", title: "PID 1: init, reaping and namespace lifetime",
+          outcome: "Explain why the first process has responsibilities beyond starting a service.",
+          model: [
+            "User-space init can supervise startup and reap adopted descendants. Linux's reparenting can use a designated child subreaper before reaching the relevant PID namespace's init. An orphan is not automatically a zombie: reparenting and retaining an exited child's wait status describe different events.",
+            "PID namespace init has special signal and lifecycle semantics. A container can use a small init or the application itself as PID 1; that changes neither the shared kernel nor the need for correct child handling. Exiting namespace init can end the namespace's remaining processes, so treating it as an ordinary disposable worker is dangerous.",
+          ],
+          diagram: "parent exits -> nearest applicable subreaper / namespace init\n                                       |\n                          adopts remaining descendants\n                                       |\n                           wait-family calls reap exits\n\nHost init and container PID 1 can be different tasks",
+          observe: { view: "processes", steps: ["Inspect visible PID 1, parent IDs and zombie evidence.", "Keep host-init statements separate from the selected PID namespace's process tree."], limit: "A single snapshot does not reveal the complete adoption history, all signal dispositions or whether a supervisor will reap shortly." },
+          commands: [
+            { text: "ps -p 1 -o pid,ppid,stat,comm", note: "Read the current namespace's PID 1 without signalling or restarting it." },
+            { text: "cat /proc/1/status", note: "Read exposed status if authorized; missing fields or access remain explicit gaps." },
+          ],
+          pitfalls: ["Every container does not need systemd, but its process model still needs appropriate supervision and reaping.", "Do not kill PID 1 to test how its children behave."],
+          question: { prompt: "An application runs as container PID 1 and leaves exited children unreaped. Does installing more RAM address the cause?", answer: "No. Investigate its child lifecycle, wait behavior and supervisor/subreaper arrangement. Zombies retain task/status records rather than continuing ordinary execution. Plan a correct supervision or application change; do not infer a heap leak or signal namespace init blindly." },
+          concept: "process-states",
+        },
+        {
+          id: "services-targets-readiness", title: "Services: dependencies, ordering and readiness",
+          outcome: "Distinguish starting a process from having a ready service.",
+          model: [
+            "On a systemd-managed host, units describe services and other resources, while targets group and synchronize startup goals. Dependency and ordering relationships are distinct: requiring another unit does not by itself specify that startup must happen after it. Other init systems implement different configuration models.",
+            "A service's startup protocol affects when its manager considers it started. Process creation, notification-based readiness and successful request handling are different milestones. MainPID and cgroup membership help connect manager evidence to a process, but daemonization, restarts and PID reuse require lifetime checks. A boot critical chain is not automatically the cause of later request latency.",
+          ],
+          diagram: "unit dependencies + ordering\n              |\n       service startup protocol\n              |\n   spawned != manager-ready != request-ready\n              |\n      verified process lifetime / workload",
+          observe: { view: "boot", steps: ["Load an authorized unit's bounded evidence only when the manager is available.", "Use the verified MainPID link to continue into ordinary process evidence."], limit: "Unavailable systemd/journal tools remain gaps. A unit's active state is not an end-to-end application health check." },
+          commands: [
+            { text: "systemctl --no-pager show example.service -p MainPID -p ActiveState -p After -p Requires", note: "Replace example.service with a known authorized unit. This reads properties only; not-found or no-manager errors are meaningful." },
+            { text: "ps -p 1 -o pid,comm", note: "Check the visible init context before assuming a systemd manager is reachable." },
+          ],
+          pitfalls: ["Requires and After answer different questions.", "An active service or successful exec does not prove its listening socket and dependencies are ready."],
+          question: { prompt: "Service A requires B but sometimes tries to connect before B is ready. Is a dependency declaration alone enough to rule out a startup race?", answer: "No. Check ordering, B's actual readiness protocol and A's connection/retry behavior. Even ordering after a manager's startup milestone may not prove application-level readiness. Preserve timestamps and avoid restarting services just to manufacture a clean sequence." },
+        },
+      ],
+    },
+    {
+      id: "binaries", title: "3. Binaries, loading and runtime",
+      outcome: "Read ELF metadata, follow exec and dynamic linking, and distinguish static file structure from a running image.",
+      references: [
+        { label: "ELF format", url: "https://man7.org/linux/man-pages/man5/elf.5.html" },
+        { label: "execve semantics", url: "https://man7.org/linux/man-pages/man2/execve.2.html" },
+        { label: "Dynamic linker", url: "https://man7.org/linux/man-pages/man8/ld.so.8.html" },
+        { label: "readelf reference", url: "https://sourceware.org/binutils/docs/binutils/readelf.html" },
+      ],
+      lessons: [
+        {
+          id: "elf-identity", title: "What kind of binary is this?",
+          outcome: "Read architecture, ELF class, byte order and object type before interpreting addresses.",
+          model: [
+            "An ELF header identifies the format, class, byte order, machine architecture, object type and entry address. A file can be a relocatable object, executable, shared object or core file. A filename extension and executable permission are not sufficient format or compatibility checks.",
+            "ET_DYN is used for shared objects and commonly for position-independent executables, so that one field does not prove the file is a library. A binary can require an architecture, interpreter or ABI that the environment does not provide. Static inspection reads metadata; it must not be confused with executing an unfamiliar file to see what happens.",
+          ],
+          diagram: "ELF header\n  +-- class / byte order\n  +-- machine architecture\n  +-- object type\n  +-- entry + table locations\n             |\n   interpret the rest in this format's context",
+          observe: { view: "binary", steps: ["Select a process and inspect its executable's ELF header.", "Compare architecture and type with the collector context rather than trusting the path's name."], limit: "A selected executable snapshot is not a complete runtime ABI compatibility test or a proof of file provenance." },
+          commands: [
+            { text: "readelf -h /proc/$$/exe", note: "Read your shell's ELF header on Linux with binutils installed; a non-ELF or denied source must remain an explicit error." },
+            { text: "readlink /proc/$$/exe", note: "Identify which current image was selected; names alone are not verified build identity." },
+          ],
+          pitfalls: ["ET_DYN does not always mean a standalone shared library.", "An executable bit does not prove that the kernel can execute this file in this environment."],
+          question: { prompt: "A file has executable permissions but its ELF machine differs from the host. Should chmod be the first fix?", answer: "No. Permissions and architecture compatibility are independent. Verify the intended build, runtime environment and any deliberately configured compatibility mechanism. Do not run or modify an unfamiliar binary as a substitute for reading its metadata." },
+        },
+        {
+          id: "elf-segments-sections", title: "Segments are for loading; sections organize the object",
+          outcome: "Separate the runtime mapping plan from linker and debugging structure.",
+          model: [
+            "Program headers describe segments used to construct the process image. PT_LOAD entries define file-backed ranges, virtual ranges and permissions; PT_INTERP can identify a user-space loader. The kernel does not simply create one mapping for each section name.",
+            "Sections organize code, data, symbols, relocations and other information for linkers and tools. Several sections can belong to one loadable segment. Zero-initialized storage such as .bss can occupy memory without equivalent stored file bytes, explaining why a segment's memory size can exceed its file size. Not every ELF object is an executable with program headers.",
+          ],
+          diagram: "ELF file: sections .text .rodata .data .bss ...\n                    \\       |       /\n                     loadable segments\n                            |\n                  virtual ranges + permissions\n\nfile bytes != complete memory extent",
+          observe: { view: "binary", steps: ["Compare segment file sizes and memory sizes.", "Then compare sections separately instead of treating them as observed live VMAs."], limit: "The static segment plan is not a measured residency map; loader actions and page alignment affect runtime mappings." },
+          commands: [
+            { text: "readelf -lW /proc/$$/exe", note: "Inspect program headers and the tool's section-to-segment mapping." },
+            { text: "readelf -SW /proc/$$/exe", note: "Inspect section metadata separately; stripped or unusual files can expose less information." },
+          ],
+          pitfalls: ["A section's size does not establish resident physical memory.", "A zero-filled memory tail is not necessarily stored as the same number of zero bytes in the file."],
+          question: { prompt: "A loadable segment has a larger memory extent than file extent. Is the executable necessarily corrupt?", answer: "No. Valid ELF loading can supply zero-initialized memory beyond the segment's stored bytes. Inspect the actual headers, permissions and alignment before diagnosing corruption; compare runtime residency separately." },
+        },
+        {
+          id: "exec-image-replacement", title: "execve replaces an image, not a process tree",
+          outcome: "Track what changes and what survives a successful exec.",
+          model: [
+            "A successful execve does not return to the old program. It replaces the executable image, mappings and user execution state, and arranges arguments, environment and auxiliary information for startup. In the ordinary process model its PID remains, while other threads are removed during a multithreaded exec. It is not equivalent to fork.",
+            "Some state survives, including descriptors not marked close-on-exec, subject to the syscall's detailed rules. Scripts can name an interpreter through a shebang, and dynamically linked ELF files can name an ELF interpreter. An existing executable path can therefore still fail with ENOENT when a required interpreter is missing. Access errors and noexec policy are separate branches.",
+          ],
+          diagram: "existing task -> execve(path, argv, env)\n       | success                 | failure\n       v                         v\n new image / startup       old program receives errno\n same process PID\n eligible descriptors retained",
+          observe: { view: "binary", steps: ["Compare the current executable with process lifetime and FD evidence.", "Use an explicitly collected syscall result only if investigating a real exec failure."], limit: "A current-image snapshot does not retain previous executable images or prove why an earlier exec failed." },
+          commands: [
+            { text: "readelf -lW /proc/$$/exe", note: "Read any PT_INTERP entry without executing another program image." },
+            { text: "ls -l /proc/$$/fd", note: "Observe current descriptors; this snapshot alone does not prove their pre-exec history." },
+          ],
+          pitfalls: ["A successful exec cannot be followed by the old program continuing after that call.", "An existing pathname does not rule out a missing interpreter or an incompatible format."],
+          question: { prompt: "exec returns ENOENT even though the target executable exists. What should you inspect before declaring the file missing?", answer: "Check path resolution in the caller's root/mount context and the required script or ELF interpreter. The missing component can be an interpreter rather than the named executable. Preserve the exact syscall and errno; do not execute untrusted files to test the theory." },
+        },
+        {
+          id: "dynamic-linker", title: "The dynamic linker and shared-library resolution",
+          outcome: "Distinguish declared dependencies, resolution policy and libraries actually mapped.",
+          model: [
+            "For a dynamically linked ELF executable, the kernel arranges entry through the named interpreter. The user-space dynamic linker maps required objects, performs relocations and startup work, then transfers control onward. A static executable can follow a different path without a PT_INTERP loader.",
+            "DT_NEEDED entries declare direct dependency names, not resolved absolute paths or the full transitive dependency graph. Search rules can involve runpaths, legacy rpaths, loader configuration and environment, with secure-execution restrictions. Later dlopen calls can introduce objects not present in the original direct list. A current mapping is stronger runtime evidence than a guessed resolution path, but still not a full load history.",
+          ],
+          diagram: "kernel -> PT_INTERP loader\n                  |\n        direct dependency names\n                  |\n        resolution + mapping + relocation\n                  |\n         executable startup; later dlopen is possible",
+          observe: { view: "binary", steps: ["Read the interpreter and declared dependency names.", "Compare with Memory Explorer's current mappings while keeping declared versus resolved evidence distinct."], limit: "LinuxScope does not implement a full loader search simulation, resolve every dependency or record all dlopen events." },
+          commands: [
+            { text: "readelf -dW /proc/$$/exe", note: "Read dynamic tags without loading the target's libraries or executing it." },
+            { text: "head -n 16 /proc/$$/maps", note: "Observe current mappings; a bounded excerpt is not a full library inventory." },
+          ],
+          pitfalls: ["Never use ldd on an untrusted executable as a supposedly passive universal inspector; some implementations or cases can execute code.", "A DT_NEEDED name is not proof that a particular file path was loaded."],
+          question: { prompt: "Two hosts have the same direct DT_NEEDED names but behave differently. Have library differences been ruled out?", answer: "No. Resolution paths, actual object builds, transitive dependencies and later dynamic loads can differ. Compare authorized runtime mapping and build evidence in the correct root context instead of assuming equal names mean equal code." },
+        },
+        {
+          id: "symbols-relocations-debug", title: "Symbols, relocations and debugging information",
+          outcome: "Explain what static tools can recover and why missing names do not mean missing code.",
+          model: [
+            "Symbols associate names with objects or functions in an ELF context. A regular symbol table can be stripped while a dynamic symbol table retains entries needed by dynamic linking. Relocations describe adjustments that a linker or loader must apply; they are not a record that the named function actually executed.",
+            "Debug information such as DWARF adds source, type and location descriptions. It can be stored separately and must match the executable build. Stack unwinding also depends on available unwind information and runtime state; stripping a file and compiling without frame pointers are not the same operation. The same metadata-versus-live-value distinction applies when pahole reads kernel types.",
+          ],
+          diagram: "machine code + ELF metadata\n       +-- symbols: names / locations in object context\n       +-- relocations: required adjustments\n       +-- debug / unwind information: additional descriptions\n\nNone is an execution trace",
+          observe: { view: "binary", steps: ["Inspect available section metadata and entry information.", "Contrast static binary inspection with the separate kernel type metadata view."], limit: "The UI is not a full symbolizer, debugger session or profiler and does not infer executed call paths from symbol presence." },
+          commands: [
+            { text: "readelf -Ws /proc/$$/exe", note: "Inspect symbols on a known image; output can be large and stripped tables can be absent." },
+            { text: "readelf -Wr /proc/$$/exe", note: "Read relocations as metadata, not as observed calls or runtime pointer values." },
+          ],
+          pitfalls: ["No source-level names does not mean no executable instructions remain.", "A symbol address or type offset from another build is not verified for this target."],
+          question: { prompt: "A stack report contains unresolved addresses after a release was stripped. Does that prove memory corruption?", answer: "No. Missing or mismatched symbol/debug/unwind data can explain poor symbolization. Preserve the exact executable build and runtime evidence, then supply matching authorized metadata. Unresolved names alone do not establish corruption." },
+        },
+        {
+          id: "runtime-startup-layout", title: "From the entry point to main and runtime memory",
+          outcome: "Connect executable startup to stacks, shared objects and allocator-backed memory.",
+          model: [
+            "The ELF entry point is not generally the application's main function. Loader and runtime startup arrange process initialization, thread-local storage, constructors and the call into application code, according to the binary and runtime. A failure before main can therefore belong to loading or initialization rather than request-handling logic.",
+            "The running address space includes more than the executable's file: stack mappings, shared objects, anonymous regions and allocator-managed memory. Address randomization and load placement mean static object addresses are not automatically observed runtime addresses. A mapping's extent and permissions still do not establish how many of its pages are resident.",
+          ],
+          diagram: "optional dynamic loader -> ELF/runtime entry -> initialization -> main\n                                   |\n                           runtime address space\n                 executable + libraries + stacks + anonymous memory",
+          observe: { view: "memory", steps: ["Compare a selected executable's segment plan with its process mappings.", "Identify stack/file/anonymous regions without calling every anonymous mapping a leak."], limit: "The explorer does not observe constructors, allocator ownership, TLS values or all startup instructions." },
+          commands: [
+            { text: "readelf -h /proc/$$/exe", note: "Read the file's entry field; this is not a live program-counter sample." },
+            { text: "head -n 16 /proc/$$/maps", note: "Compare current virtual mappings, not physical allocation or a complete call stack." },
+          ],
+          pitfalls: ["Entry point, main and the current instruction pointer are different concepts.", "The [heap] mapping is not the complete allocator footprint."],
+          question: { prompt: "A program fails before its first log line in main. Has application code been proven never to run?", answer: "No. Constructors and runtime initialization can execute application or library code before main, and a loader failure is another possibility. Establish the exact failure stage and error through authorized evidence instead of assuming main is the first executed instruction." },
+        },
+      ],
+    },
+    {
+      id: "tasks", title: "4. Tasks, lifetimes and communication",
       outcome: "Separate processes, threads, inherited resources, waits and IPC.",
       references: [
         { label: "Linux threads", url: "https://man7.org/linux/man-pages/man7/pthreads.7.html" },
         { label: "Process creation", url: "https://man7.org/linux/man-pages/man2/fork.2.html" },
+        { label: "Signals", url: "https://man7.org/linux/man-pages/man7/signal.7.html" },
+        { label: "Waiting for children", url: "https://man7.org/linux/man-pages/man2/wait.2.html" },
+        { label: "Task state fields", url: "https://man7.org/linux/man-pages/man5/proc_pid_stat.5.html" },
       ],
       lessons: [
         {
@@ -89,6 +357,23 @@ window.LinuxScopeCourse = {
           pitfalls: ["One process can consume more than one logical CPU through multiple runnable threads.", "Matching PID numbers across namespaces or different times does not establish identity."],
           question: { prompt: "After a restart, PID 2481 still exists but its start time changed. Can you append new observations to the old trace as the same process?", answer: "No. Treat it as a different lifetime even if its name and PID match. Freeze the old session, select the new target explicitly and keep namespace context. Otherwise an investigation can silently attribute another process's descriptors or latency to the old workload." },
           types: ["task_struct"],
+        },
+        {
+          id: "task-sharing-clone", title: "clone: sharing resources is a set of choices",
+          outcome: "Explain why tasks are not always independent copies of every process resource.",
+          model: [
+            "Linux task creation can choose which resources to share. CLONE_VM shares an address space and CLONE_FILES shares a descriptor table; these are separate choices. Sharing a descriptor table means an FD-table change can affect other sharers, whereas fork's separate tables can still contain references to the same OFDs.",
+            "Thread libraries arrange a coherent set of sharing and thread-group semantics rather than merely creating a second task with the same name. Each task still has individual scheduling state, registers and a kernel stack. Seeing shared memory does not by itself prove a shared FD table, and a type pointer in task_struct does not reveal the live sharing relationship.",
+          ],
+          diagram: "task A ---- shared mm_struct ---- task B\n   |                                |\n   +--> files table A          files table B <--- separate tables possible\n             \\                   /\n                  same struct file <--- OFD sharing is another relationship",
+          observe: { view: "kernel", type: "task_struct", steps: ["Find the address-space and file-table member types in task_struct.", "Return to real process/thread evidence without claiming the layout has revealed live pointer identities."], limit: "Type metadata describes possible relationships; LinuxScope does not compare live kernel pointers or prove all clone sharing flags." },
+          commands: [
+            { text: "ps -L -p $$ -o pid,tid,stat,comm", note: "Read a thread group, not the original creation flags." },
+            { text: "cat /proc/$$/status", note: "Inspect exposed task fields while retaining lifetime and namespace context." },
+          ],
+          pitfalls: ["Shared OFDs and a shared descriptor table are not the same relationship.", "A second task does not necessarily mean a second independent address space."],
+          question: { prompt: "After fork, closing FD 3 in the child leaves the parent's FD 3 open. Does that disprove shared open-file state?", answer: "No. Ordinary fork gives separate descriptor tables with references to the same OFD. Closing one table's entry drops that reference without removing another table's entry. A shared descriptor table would have different effects; keep table identity separate from OFD identity." },
+          types: ["task_struct", "mm_struct", "files_struct"], concept: "fd-ofd",
         },
         {
           id: "fork-exec-wait", title: "fork, exec, exit and wait",
@@ -125,6 +410,74 @@ window.LinuxScopeCourse = {
           concept: "process-states",
         },
         {
+          id: "runnable-versus-running", title: "R means runnable or running, not both at once",
+          outcome: "Separate scheduler eligibility, actual execution and ps state modifiers.",
+          model: [
+            "The R state covers a task executing on a CPU and a task eligible to execute but waiting for CPU time. A snapshot of R therefore does not say whether the task received the CPU during the interval that matters. Affinity, competing work and resource policy can constrain progress even when a host-average CPU chart looks idle.",
+            "The STAT column can append modifiers to a primary state. For example, s can indicate a session leader, l a multithreaded process, + membership in the terminal foreground group, and < or N priority-related attributes. These are not new primary scheduler states. Modern procfs can also show I for an idle kernel thread and rare transitional dead states; do not map every letter to an ordinary user-space sleep.",
+          ],
+          diagram: "eligible / queued --scheduled--> executing\n       ^                            |\n       +--------- preempted --------+\n\nBoth can appear as R in a point sample\nSTAT modifiers add attributes, not new lifecycle states",
+          observe: { view: "threads", steps: ["Compare each thread's sampled state with interval CPU usage.", "Read allowed CPUs and quota context before treating R as proof of sustained execution."], limit: "The view does not measure a complete run-queue latency distribution or retain every scheduling transition." },
+          commands: [
+            { text: "ps -L -p $$ -o pid,tid,stat,psr,comm", note: "PSR is an observed CPU, not a permanent binding; parse the first STAT state separately from modifiers." },
+            { text: "cat /proc/$$/schedstat", note: "Where supported, fields include cumulative execution and run-queue wait accounting; configuration can restrict usefulness and rates need intervals." },
+          ],
+          pitfalls: ["R is not proof of 100% CPU execution.", "A process-level summary can hide threads in different states."],
+          question: { prompt: "A thread repeatedly appears as R but gains little CPU time. Is the scheduler state necessarily wrong?", answer: "No. It can be runnable while receiving little execution because of eligible-CPU contention or policy. Match interval CPU and scheduler/resource evidence, and distinguish a short snapshot from a persistent queueing problem before assigning cause." },
+          concept: "cpu",
+        },
+        {
+          id: "sleep-wakeup", title: "S, D and the path back to runnable",
+          outcome: "Explain blocking, wakeups and why a sleeping task may be essential to a busy service.",
+          model: [
+            "A task can wait because a condition is not yet true: bytes have not arrived, a queue is empty, a lock is unavailable or a timer has not expired. Kernel wait mechanisms coordinate checking a condition and becoming wakeable; a wakeup generally makes a task eligible to run, not instantly executing. Correct application synchronization must still recheck its condition.",
+            "Interruptible sleep appears as S; uninterruptible sleep appears as D and is often associated with storage or other kernel waits. Network and IPC waits commonly appear as S rather than D. Internal wait variants have more detail than one displayed letter, and a wait-channel symbol is only a clue. A futex wait can be a healthy idle worker, contention or a symptom of another stalled thread.",
+          ],
+          diagram: "condition unavailable -> prepare wait -> sleeping\n           ^                              |\n           |                         event / wakeup\n           |                              v\n           +------ recheck condition <- runnable -> scheduled",
+          observe: { view: "threads", steps: ["Compare states across threads rather than calling an entire process idle.", "Read available wait symbols and Health pressure evidence in a matching window."], limit: "A wait symbol is not a full stack, owner graph or proof of how long the same condition persisted." },
+          commands: [
+            { text: "ps -L -p $$ -o pid,tid,stat,wchan:24,comm", note: "Read a point sample; permission or symbol restrictions can hide the wait channel." },
+            { text: "cat /proc/$$/wchan", note: "A zero or unavailable symbol does not prove that no blocking occurred." },
+          ],
+          pitfalls: ["S does not imply the service has no useful work, and D does not uniquely identify a disk defect.", "A wakeup does not guarantee immediate CPU execution or successful completion of the condition."],
+          question: { prompt: "Most worker threads sleep in futex waits while one thread is slow. Should you conclude the kernel's futex code is broken?", answer: "No. The workers may normally wait on application coordination or depend on the slow thread. Investigate roles, queue/lock conditions, CPU/resource windows and authorized stack evidence if needed. The syscall name or wait symbol alone does not establish a kernel bug or identify the owner." },
+          concept: "process-states",
+        },
+        {
+          id: "signals-job-control", title: "Signals, stopped tasks and terminal job control",
+          outcome: "Distinguish signal generation, eligibility, delivery and disposition.",
+          model: [
+            "Signal disposition is generally a process-wide choice, while each thread has a signal mask. A process-directed signal can be delivered to an eligible thread; a thread-directed signal targets a particular task. A signal can be pending while blocked, and ordinary signals are not a reliable counter of how many identical events occurred.",
+            "Terminal job control uses sessions, process groups and a foreground group. A job-control stop can appear as T, while a ptrace stop can appear as lowercase t; neither is an ordinary sleep waiting for application data. SIGTERM can be handled, blocked or ignored, whereas SIGKILL and SIGSTOP cannot be caught or blocked, subject to special init semantics. Fatal-signal handling still does not make an uninterruptible wait end immediately.",
+          ],
+          diagram: "signal generated -> directed scope -> pending / eligible\n                                            |\n                                         delivery\n                                            |\n                           handler / ignore / default action\n\nterminal foreground group != every process with the same name",
+          observe: { view: "processes", steps: ["Read state and parent/lifetime information without sending a signal.", "Keep tracing-stop evidence distinct from a service that is merely waiting."], limit: "The process list is not a complete signal-generation/delivery trace or job-control history." },
+          commands: [
+            { text: "ps -p $$ -o pid,pgid,sid,tpgid,stat,tty,comm", note: "Read terminal/session context; a task without a controlling terminal is valid." },
+            { text: "grep -E '^(SigPnd|ShdPnd|SigBlk|SigIgn|SigCgt):' /proc/$$/status", note: "Masks summarize current state; they are not proof that a handler has run." },
+          ],
+          pitfalls: ["A pending SIGCHLD is not a count of unreaped children.", "Do not send stronger signals or resume someone else's stopped task as a diagnostic experiment."],
+          question: { prompt: "A process has a pending signal, but no expected cleanup log appears. Has the logging subsystem necessarily failed?", answer: "No. Check the signal's directed scope, masks, disposition and task state; delivery or handler execution may not yet have occurred, or the signal may not have the assumed action. A pending bit is not proof that application cleanup code ran." },
+          concept: "process-states",
+        },
+        {
+          id: "zombies-orphans-reaping", title: "Zombies, orphans, subreapers and wait status",
+          outcome: "Follow exit and adoption without confusing a retained task record with a running memory leak.",
+          model: [
+            "After ordinary process exit, the kernel can retain identity and termination status for the parent to collect. A zombie is not executing its former code or retaining an ordinary live address space, although unreaped records consume finite kernel/task resources. Wait-family calls can collect and reap child status; options such as WNOWAIT deliberately allow inspection without reaping, and some signal policies change automatic reaping behavior.",
+            "An orphan is a task whose original parent exited, whether the task is still running or has exited. Linux reparents to the nearest applicable child subreaper or namespace init. Reparenting alone is not the same as reaping. Diagnose the actual parent/supervisor and lifetime, not an unrelated process with a reused number.",
+          ],
+          diagram: "child exits -> retained exit status / possible Z\n                         |\n              parent wait with reaping semantics -> removed\n\nparent exits -> adoption by subreaper / namespace init\n                         |\n               adoption is not itself a wait call",
+          observe: { view: "health", steps: ["Inspect selected zombie state, parent context and observation time.", "Use repeated authorized observations before concluding that a supervisor persistently fails to reap."], limit: "A point finding does not prove a persistent accumulation or reconstruct wait calls that were not traced." },
+          commands: [
+            { text: "ps -p $$ -o pid,ppid,stat,comm", note: "Use an authorized target PID to inspect its real parent/state; do not induce zombies on a shared host." },
+            { text: "cat /proc/$$/status", note: "An available record can expose identity/state, not the full earlier exit and adoption timeline." },
+          ],
+          pitfalls: ["An orphan can still be running; a zombie has exited.", "Signalling a zombie cannot make its already-exited application execute cleanup or wait."],
+          question: { prompt: "A process is marked Z. Should its old RSS be counted as an actively leaking user heap, and should it receive SIGKILL?", answer: "No. Investigate retained exit records and the parent's reaping behavior. Ordinary execution and address-space resources have already gone; a signal to the exited application cannot make it reap itself. Large persistent zombie populations can exhaust task resources, but that is a different mechanism from a growing live heap." },
+          concept: "process-states",
+        },
+        {
           id: "pipes-ipc", title: "Pipes, Unix sockets and backpressure",
           outcome: "Recognize when a resource wait is caused by another process, not a device.",
           model: [
@@ -143,7 +496,7 @@ window.LinuxScopeCourse = {
       ],
     },
     {
-      id: "scheduling", title: "3. CPU, scheduling and waiting",
+      id: "scheduling", title: "5. CPU, scheduling and waiting",
       outcome: "Separate CPU execution, runnable work, affinity, quotas and latency.",
       references: [
         { label: "Scheduling interfaces", url: "https://man7.org/linux/man-pages/man7/sched.7.html" },
@@ -204,7 +557,7 @@ window.LinuxScopeCourse = {
       ],
     },
     {
-      id: "memory", title: "4. Virtual memory and pressure",
+      id: "memory", title: "6. Virtual memory and pressure",
       outcome: "Follow mappings to pages and distinguish residency, sharing, reclaim and OOM evidence.",
       references: [
         { label: "Memory-management concepts", url: "https://docs.kernel.org/admin-guide/mm/concepts.html" },
@@ -265,7 +618,7 @@ window.LinuxScopeCourse = {
       ],
     },
     {
-      id: "vfs-storage", title: "5. VFS, file references and storage",
+      id: "vfs-storage", title: "7. VFS, file references and storage",
       outcome: "Follow descriptors to filesystem objects and separate capacity from I/O behavior.",
       references: [
         { label: "open and open file descriptions", url: "https://man7.org/linux/man-pages/man2/open.2.html" },
@@ -344,7 +697,7 @@ window.LinuxScopeCourse = {
       ],
     },
     {
-      id: "network", title: "6. Sockets, names and packets",
+      id: "network", title: "8. Sockets, names and packets",
       outcome: "Connect descriptors to network state while keeping ownership, timing and protocol visibility honest.",
       references: [
         { label: "Socket interfaces", url: "https://man7.org/linux/man-pages/man7/socket.7.html" },
@@ -421,7 +774,7 @@ window.LinuxScopeCourse = {
       ],
     },
     {
-      id: "isolation", title: "7. Permissions, namespaces and cgroups",
+      id: "isolation", title: "9. Permissions, namespaces and cgroups",
       outcome: "Separate access policy, visibility and resource control.",
       references: [
         { label: "Linux capabilities", url: "https://man7.org/linux/man-pages/man7/capabilities.7.html" },
@@ -482,7 +835,7 @@ window.LinuxScopeCourse = {
       ],
     },
     {
-      id: "investigation", title: "8. Evidence-led troubleshooting",
+      id: "investigation", title: "10. Evidence-led troubleshooting",
       outcome: "Use the model to test hypotheses, identify missing evidence and explain limits.",
       references: [
         { label: "Pressure Stall Information", url: "https://docs.kernel.org/accounting/psi.html" },

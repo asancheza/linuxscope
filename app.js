@@ -301,6 +301,8 @@ function setView(view) {
   const previousView = state.view;
   if (previousView !== view) state.version++;
   state.view = view;
+  document.body.classList.toggle("course-view", view === "learn");
+  document.querySelector(".page-heading").classList.toggle("sr-only", view === "learn");
   all(".nav-item").forEach((button) => {
     const active = button.dataset.view === view;
     button.classList.toggle("active", active);

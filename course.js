@@ -59,7 +59,7 @@ function courseShowLesson(id, focus = false) {
     return;
   }
   const { module, lesson } = courseEntries[courseIndex];
-  text("course-position", `Lesson ${courseIndex + 1} of ${courseEntries.length} / ${module.title}`);
+  text("course-position", `Lesson ${courseIndex + 1} of ${courseEntries.length}`);
   const title = el("h2", "", lesson.title);
   title.id = "course-lesson-title";
   title.tabIndex = -1;
@@ -167,6 +167,7 @@ function initializeCourse() {
   text("course-introduction", catalog.introduction);
   text("course-safety", catalog.safety);
   text("course-count", `${catalog.modules.length} modules / ${courseEntries.length} lessons / English`);
+  text("course-source", demo ? "Demo / no host access" : "Static course");
   $("course-previous").addEventListener("click", () => {
     if (courseIndex > 0) courseShowLesson(courseEntries[courseIndex - 1].lesson.id, true);
   });
