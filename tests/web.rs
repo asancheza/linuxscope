@@ -67,6 +67,8 @@ fn serves_embedded_assets_and_rejects_foreign_browser_access() {
                 "/",
                 "/app.js",
                 "/demo-data.js",
+                "/health.js",
+                "/health-catalog.js",
                 "/style.css",
                 "/favicon.svg",
                 "/InterVariable.woff2",
@@ -124,6 +126,138 @@ fn serves_embedded_assets_and_rejects_foreign_browser_access() {
                 .await
                 .unwrap();
             assert_eq!(response.status(), StatusCode::OK);
+        });
+}
+
+#[test]
+fn health_catalog_parity_and_read_only_lifetime_guarded_routes() {
+    let generated = include_str!("../web/health-catalog.js")
+        .strip_prefix("// Generated from the Rust catalog by scripts/build-health-catalog.mjs.\nwindow.LinuxScopeHealthCatalog = ")
+        .and_then(|text| text.strip_suffix(";\n"))
+        .expect("catalog generation format");
+    let catalog: serde_json::Value = serde_json::from_str(generated).unwrap();
+    assert_eq!(
+        catalog["concepts"],
+        serde_json::to_value(linuxscope::health::concepts()).unwrap()
+    );
+    assert_eq!(
+        catalog["cases"],
+        serde_json::to_value(linuxscope::health::cases()).unwrap()
+    );
+    assert_eq!(catalog["concepts"].as_array().unwrap().len(), 10);
+    for case in catalog["cases"].as_array().unwrap() {
+        assert!(
+            catalog["concepts"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|concept| concept["id"] == case["concept_id"])
+        );
+    }
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap()
+        .block_on(async {
+            let app = router();
+            for (path, expected) in [
+                ("/api/concepts", catalog["concepts"].clone()),
+                ("/api/cases", catalog["cases"].clone()),
+            ] {
+                let response = app
+                    .clone()
+                    .oneshot(
+                        Request::builder()
+                            .uri(path)
+                            .header("host", "127.0.0.1:8080")
+                            .body(Body::empty())
+                            .unwrap(),
+                    )
+                    .await
+                    .unwrap();
+                assert_eq!(response.status(), StatusCode::OK);
+                let actual: serde_json::Value = serde_json::from_slice(
+                    &to_bytes(response.into_body(), 1_000_000).await.unwrap(),
+                )
+                .unwrap();
+                assert_eq!(actual, expected);
+            }
+            for path in ["/api/health", "/api/concepts", "/api/cases"] {
+                let response = app
+                    .clone()
+                    .oneshot(
+                        Request::builder()
+                            .method("POST")
+                            .uri(path)
+                            .header("host", "127.0.0.1:8080")
+                            .body(Body::empty())
+                            .unwrap(),
+                    )
+                    .await
+                    .unwrap();
+                assert_eq!(response.status(), StatusCode::METHOD_NOT_ALLOWED);
+                let response = app
+                    .clone()
+                    .oneshot(
+                        Request::builder()
+                            .uri(path)
+                            .header("host", "127.0.0.1:8080")
+                            .header("sec-fetch-site", "cross-site")
+                            .body(Body::empty())
+                            .unwrap(),
+                    )
+                    .await
+                    .unwrap();
+                assert_eq!(response.status(), StatusCode::FORBIDDEN);
+            }
+            for path in [
+                "/api/health?pid=1",
+                "/api/health?start_ticks=1",
+                "/api/health?command=scan",
+            ] {
+                let response = app
+                    .clone()
+                    .oneshot(
+                        Request::builder()
+                            .uri(path)
+                            .header("host", "127.0.0.1:8080")
+                            .body(Body::empty())
+                            .unwrap(),
+                    )
+                    .await
+                    .unwrap();
+                assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+            }
+            let response = app
+                .clone()
+                .oneshot(
+                    Request::builder()
+                        .uri("/api/health?pid=2147483647&start_ticks=0")
+                        .header("host", "127.0.0.1:8080")
+                        .body(Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
+            for path in ["/api/traffic", "/api/trace"] {
+                let response = app
+                    .clone()
+                    .oneshot(
+                        Request::builder()
+                            .uri(path)
+                            .header("host", "127.0.0.1:8080")
+                            .body(Body::empty())
+                            .unwrap(),
+                    )
+                    .await
+                    .unwrap();
+                assert_eq!(
+                    &to_bytes(response.into_body(), 100).await.unwrap()[..],
+                    b"null",
+                    "read-only health must never start instrumentation"
+                );
+            }
         });
 }
 

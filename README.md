@@ -46,9 +46,17 @@ dependencies are required.
 - Descriptor targets, offsets, octal flags, mount IDs and device/inode identity.
 - TCP/UDP (IPv4/IPv6) and Unix sockets correlated with process descriptors.
 - Resource relationships in the web interface and JSON graph export.
+- Health / Warnings in CLI and web: bounded, evidence-backed findings with
+  source/time/scope/window/thresholds, severity filters, collected observations
+  and explicit coverage gaps. Empty findings never certify a healthy system.
+- Contextual concept drawers and ten guided troubleshooting families: inode
+  headroom, blocks/quotas, deleted-open files, FD/OFD limits, memory pressure,
+  CPU/load/quota, I/O waits, TCP states, process states and permission failures.
+  Each separates observations from hypotheses and offers safe verification,
+  not repair actions or failure-injection experiments.
 - Real, bounded `open` / `dup` / `fork` / `unlink` educational experiment.
 
-No native Aya/eBPF, full kernel-internals tracing, historical storage, automatic diagnosis,
+No native Aya/eBPF, full kernel-internals tracing, historical storage, automatic root-cause diagnosis,
 fleet monitoring or resource-exhaustion injection yet. This is not a replacement
 for `strace`, `perf`, `lsof` or a production monitoring system.
 
@@ -61,6 +69,11 @@ cargo build --release
 ./target/release/linuxscope                   # interactive TUI, Linux only
 ./target/release/linuxscope snapshot
 ./target/release/linuxscope snapshot --json
+./target/release/linuxscope health
+./target/release/linuxscope health --pid 1234 --json
+./target/release/linuxscope concepts
+./target/release/linuxscope explain memory
+./target/release/linuxscope cases inodes
 ./target/release/linuxscope process 1234
 ./target/release/linuxscope fd 1234 --json
 ./target/release/linuxscope graph --pid 1234
@@ -104,6 +117,10 @@ The GitHub Pages edition is a **static, illustrative dataset**, not a connection
 to your host. It cannot inspect your operating system or execute commands.
 The persistent demo banner identifies the data source; refreshing keeps the
 same fixed fixture. The browser FD playground is also explicitly a simulation.
+Health demonstrates low inode headroom (not exhaustion) and the existing
+unlinked-file descriptor fixture. Its numbers agree with Storage and FD views.
+The ten guided investigations are static educational paths, not ten detected
+incidents; they never become fictional facts in the live workspace.
 
 The same UI can be previewed locally with `linuxscope web`, then visiting
 `http://127.0.0.1:8080/?demo=1`. Without that explicit parameter, the local app
@@ -126,12 +143,50 @@ do not manually maintain a second copy of the interface.
 Navigation: `1`-`9` switch sections (`8` opens Threads & CPU, `9` Binary & ELF);
 `M` opens Memory, `D` Storage, `N` Traffic and `T` Timeline / Trace.
 `B` opens Boot → services and `L` Resolver / DNS.
+`H` opens Health / Warnings. Metric-label explanation buttons and finding
+links open a keyboard-accessible drawer; Escape closes it and restores focus.
 Navigation groups process context, resources and explicit instrumentation;
 learning/labs remain secondary. The selected PID and start ticks stay visible
 across investigative views; a changed lifetime requires explicit reselection.
 `/` filters processes, arrows move between
 process rows, Enter inspects, `R` refreshes and Ctrl/Cmd-K opens navigation search.
 The UI theme toggle is session-local and does not store browser preferences.
+
+### Health and concept-driven investigations
+
+Open **Health / Warnings** or run `linuxscope health --pid PID --json`.
+The optional process scope retains PID/start identity; namespace evidence and
+timestamps remain attached to each source. Findings separate what was measured,
+possible explanations, missing evidence and safe next checks. Coverage
+distinguishes observed, partial, denied, unsupported, unknown and not selected.
+Neither low utilization nor an empty finding list is a green system-health verdict.
+
+Health never repairs, deletes, restarts, closes FDs, changes limits/quotas,
+starts tracing or runs a recursive scan. Permission/errno evidence can come from
+an **already captured**, matching process-lifetime trace; its historical time is
+retained, not reported as a current failure. Quota enforcement and permissions
+are not inferred from free blocks or mode bits. See each source's coverage notes.
+
+Native Health reads local-filesystem capacity/inodes, bounded selected-process
+FD/task/TCP evidence, global file-table counters, memory/swap/faults, block I/O,
+CPU/memory/I/O PSI and available cgroup-v2 node limits/events/throttling. Sampling
+is bounded to 128 mounts, 1,024 selected FDs, 128 selected tasks and 2,048 socket
+rows per table; truncation remains partial coverage. Low-headroom policy is
+at most 5% remaining; PSI attention starts at 10% avg10. These are investigation
+policies, not universal definitions of failure. Unsupported inode totals never
+mean full; busy CPU, TIME_WAIT, exit 137 or old OOM counters alone do not prove faults.
+
+Quota metadata, effective ancestor limits, ACL/MAC/capability audits, persistent
+trends and exclusive socket/OFD ownership remain gaps. Known-local filesystem
+capacity calls can still block; row bounds are not a hard real-time deadline.
+No remote/FUSE/autofs capacity probes or all-process descriptor scans are made.
+
+`linuxscope concepts`, `linuxscope explain <concept-id>` and
+`linuxscope cases [concept-or-case-id]` also work without Linux. CLI/API and
+embedded/static web share one Rust concept/case catalog. After changing it, run
+`node scripts/build-health-catalog.mjs`; `--check` verifies the generated asset.
+Cases are symptom → concept → evidence → safe verification guides, not a
+failure-injection product or substitute for observing the system.
 
 ### Linux vs macOS
 
@@ -431,6 +486,8 @@ macOS tests cover parsing, graph semantics and the portable part of the FD lab.
 Browser fixtures and the project-Pages asset layout have dependency-free Node tests.
 Optional Chromium interaction checks use an externally installed Playwright:
 `PLAYWRIGHT_MODULE=/absolute/path/to/playwright/index.mjs node --test tests/browser.test.mjs`.
+Include `tests/health-browser.test.mjs` for severity/coverage, all-ten concept/case
+links, keyboard/mobile behavior and stale selected-process response checks.
 These verify frontend behavior with explicit fixtures, not native collector correctness.
 
 An optional Docker stage checks real CLI/HTTP integration using only its own
@@ -442,6 +499,9 @@ docker build --target integration-check -t linuxscope:integration-check .
 docker run --rm --network none --cap-add NET_RAW --cap-add SYS_PTRACE \
   --security-opt seccomp=unconfined linuxscope:integration-check
 ```
+
+The focused read-only health integration needs no extra capabilities:
+`docker run --rm --network none --entrypoint python3 linuxscope:integration-check tests/health_native.py`.
 
 The extra tools/capabilities apply only to this owned-target test stage, not the
 default runtime image or a recommendation to elevate the web server.
@@ -468,15 +528,16 @@ investigation rather than turning the product into a lab platform.
 
 The following are planned, **not implemented in v0.1**:
 
-- Scheduler/run-queue latency, CPU topology/NUMA, cgroup quotas/throttling and
-  CPU/I/O PSI, beyond implemented CPU/thread counters and memory PSI.
+- Scheduler/run-queue latency and CPU topology/NUMA, beyond implemented
+  CPU/thread counters and Health's bounded node-quota/throttling/PSI evidence.
 - Allocation stacks and temporal memory comparisons.
 - Per-file storage I/O attribution and filesystem/device graph relationships.
 - Interface throughput/errors/drops and TCP retransmission/queue evidence.
 - ELF symbol browsing, disassembly, DWARF and runtime mapping correlation, beyond
   the implemented static headers/segments/sections and symbol-table counts.
 - Native Aya eBPF instrumentation, profiling beyond perf-stat, and bpftrace adapters.
-- Evidence-backed diagnostic hypotheses and next investigation steps.
+- Deeper workload-specific diagnosis beyond Health's conservative findings,
+  explicit missing evidence and safe next investigation steps.
 - User-to-kernel evidence navigation: PID/TID to syscall, VFS/socket and traced
   kernel events, preserving namespaces, lifetimes and attribution uncertainty.
 

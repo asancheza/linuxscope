@@ -11,7 +11,7 @@ test("browser investigation controls, frozen sessions and demo isolation", { ski
   const context = { window: {}, structuredClone };
   vm.runInNewContext(await readFile(new URL("demo-data.js", root), "utf8"), context);
   const fixture = context.window.LinuxScopeDemo;
-  const assets = new Map(await Promise.all(["index.html", "app.js", "demo-data.js", "style.css", "favicon.svg", "InterVariable.woff2"]
+  const assets = new Map(await Promise.all(["index.html", "app.js", "demo-data.js", "health.js", "health-catalog.js", "style.css", "favicon.svg", "InterVariable.woff2"]
     .map(async (file) => [file, await readFile(new URL(file, root))])));
   const server = createServer((request, response) => {
     const file = new URL(request.url, "http://local").pathname.slice(1) || "index.html";

@@ -1,7 +1,7 @@
 use anyhow::Result;
 use clap::{Parser, Subcommand};
 use linuxscope::{
-    FD_EXPLANATION, binary, boot, collector, cpu, debugger, lab, memory, resolver, storage,
+    FD_EXPLANATION, binary, boot, collector, cpu, debugger, health, lab, memory, resolver, storage,
     tracing, traffic, tui, web,
 };
 use std::ffi::OsString;
@@ -27,6 +27,26 @@ enum Command {
     Snapshot {
         #[arg(long)]
         pid: Option<u32>,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Bounded read-only warning evidence and coverage; no automatic repairs or tracing
+    Health {
+        #[arg(long)]
+        pid: Option<u32>,
+        #[arg(long)]
+        json: bool,
+        #[arg(long, default_value_t = 200, value_parser = clap::value_parser!(u64).range(50..=2000))]
+        interval_ms: u64,
+    },
+    /// List the shared educational concepts and guided cases (works without Linux)
+    Concepts {
+        #[arg(long)]
+        json: bool,
+    },
+    /// Read guided troubleshooting cases, optionally selected by case or concept ID
+    Cases {
+        topic: Option<String>,
         #[arg(long)]
         json: bool,
     },
@@ -161,8 +181,10 @@ enum Command {
     },
     /// Explain an internals concept (available without Linux)
     Explain {
-        #[arg(default_value = "fd", value_parser = ["fd", "inode", "ofd"])]
+        #[arg(default_value = "fd")]
         topic: String,
+        #[arg(long)]
+        json: bool,
     },
     /// Bounded educational experiments using only lab-owned resources
     Lab {
@@ -216,8 +238,171 @@ fn wait_or_interrupt(duration_ms: u64, start: impl FnOnce() -> Result<()>) -> Re
 fn main() -> Result<()> {
     match Cli::parse().command.unwrap_or(Command::Top) {
         Command::Top => tui::run(),
-        Command::Explain { .. } => {
-            println!("{FD_EXPLANATION}");
+        Command::Health {
+            pid,
+            json,
+            interval_ms,
+        } => {
+            let report = health::inspect(
+                health::HealthOptions {
+                    pid,
+                    interval: Duration::from_millis(interval_ms),
+                },
+                None,
+            )?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&report)?);
+            } else {
+                println!(
+                    "Health evidence at {} UNIX ms | {:.0} ms window",
+                    report.captured_unix_ms, report.interval_ms
+                );
+                println!(
+                    "{} findings. No findings does NOT establish system health.",
+                    report.findings.len()
+                );
+                if let Some(target) = &report.target {
+                    println!(
+                        "Selected PID {} / start {}",
+                        target.pid,
+                        target.start_ticks.escape_debug()
+                    );
+                    println!(
+                        "PID namespace {} / network namespace {}",
+                        target
+                            .pid_namespace
+                            .as_deref()
+                            .unwrap_or("unknown")
+                            .escape_debug(),
+                        target
+                            .network_namespace
+                            .as_deref()
+                            .unwrap_or("unknown")
+                            .escape_debug()
+                    );
+                }
+                for finding in &report.findings {
+                    println!(
+                        "\n{} | {} | concept {}",
+                        serde_json::to_string(&finding.severity)?,
+                        finding.title.escape_debug(),
+                        finding.concept_id
+                    );
+                    println!("Meaning: {}", finding.interpretation.escape_debug());
+                    println!("Evidence: {}", serde_json::to_string(&finding.evidence)?);
+                    for (label, values) in [
+                        ("Possible explanation (not proven)", &finding.hypotheses),
+                        ("Does not prove / missing", &finding.limitations),
+                        ("Safe check", &finding.next_steps),
+                        ("Do not", &finding.do_not),
+                    ] {
+                        for value in values {
+                            println!("{label}: {}", value.escape_debug());
+                        }
+                    }
+                }
+                println!("\nCoverage (observed is not a universal health verdict):");
+                for item in &report.coverage {
+                    println!(
+                        "{} | {} | {} | {}",
+                        item.concept_id,
+                        serde_json::to_string(&item.status)?,
+                        item.scope.escape_debug(),
+                        item.detail.escape_debug()
+                    );
+                }
+                println!(
+                    "\nAll observations: {}",
+                    serde_json::to_string(&report.observations)?
+                );
+                for limitation in &report.limitations {
+                    println!("Limitation: {}", limitation.escape_debug());
+                }
+                println!(
+                    "\nRead-only guidance: linuxscope explain <concept-id>; linuxscope cases <concept-id>"
+                );
+            }
+            Ok(())
+        }
+        Command::Concepts { json } => {
+            if json {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&serde_json::json!({
+                        "schema_version": 1, "concepts": health::concepts(), "cases": health::cases()
+                    }))?
+                );
+            } else {
+                for concept in health::concepts() {
+                    println!("{:<16} {}", concept.id, concept.title);
+                }
+                println!("\nlinuxscope explain <id> | linuxscope cases <id>");
+            }
+            Ok(())
+        }
+        Command::Explain { topic, json } => {
+            if ["fd", "inode", "ofd"].contains(&topic.as_str()) {
+                if json {
+                    println!("{}", serde_json::json!({ "text": FD_EXPLANATION }));
+                } else {
+                    println!("{FD_EXPLANATION}");
+                }
+            } else {
+                let concept = health::concepts()
+                    .into_iter()
+                    .find(|entry| entry.id == topic)
+                    .ok_or_else(|| {
+                        anyhow::anyhow!(
+                            "unknown concept {topic:?}; list IDs with linuxscope concepts"
+                        )
+                    })?;
+                if json {
+                    println!("{}", serde_json::to_string_pretty(&concept)?);
+                } else {
+                    println!("{}\n\n{}", concept.title, concept.explanation);
+                    for value in concept.pitfalls {
+                        println!("Does NOT prove: {value}");
+                    }
+                    for value in concept.safe_checks {
+                        println!("Safe check: {value}");
+                    }
+                    println!("\nGuided investigation: linuxscope cases {}", concept.id);
+                }
+            }
+            Ok(())
+        }
+        Command::Cases { topic, json } => {
+            let cases: Vec<_> = health::cases()
+                .into_iter()
+                .filter(|entry| {
+                    topic
+                        .as_ref()
+                        .is_none_or(|id| &entry.id == id || &entry.concept_id == id)
+                })
+                .collect();
+            if cases.is_empty() {
+                anyhow::bail!("unknown case or concept; list IDs with linuxscope concepts");
+            }
+            if json {
+                println!("{}", serde_json::to_string_pretty(&cases)?);
+            } else {
+                println!("STATIC GUIDED CASES | not live incidents; no commands are executed");
+                for case in cases {
+                    println!(
+                        "\n{} | {}\nSymptom: {}\nConcept: {}",
+                        case.id, case.concept_id, case.symptom, case.interpretation
+                    );
+                    for value in case.evidence {
+                        println!("Evidence needed: {value}");
+                    }
+                    for value in case.safe_checks {
+                        println!("Safe check: {value}");
+                    }
+                    for value in case.do_not {
+                        println!("Do not: {value}");
+                    }
+                }
+            }
             Ok(())
         }
         Command::Lab {

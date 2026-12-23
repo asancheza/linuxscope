@@ -9,6 +9,7 @@ const source = await readFile(new URL("web/demo-data.js", root), "utf8");
 const context = { window: {}, structuredClone };
 vm.runInNewContext(source, context);
 const demo = context.window.LinuxScopeDemo;
+vm.runInNewContext(await readFile(new URL("web/health-catalog.js", root), "utf8"), context);
 
 test("demo observations are explicit, consistent and independent", () => {
   const state = demo.snapshot(demo.defaultPid);
@@ -108,4 +109,33 @@ test("resolver and boot examples separate configuration from observed execution"
   assert.ok(demo.boot(null).stages.some((stage) => stage.stage.includes("GRUB") && stage.availability === "unavailable"));
   assert.equal(demo.boot("example.service").selected_unit.main_process.pid, demo.defaultPid);
   assert.throws(() => demo.boot("unknown.service"), /only example.service/);
+});
+
+test("health demo derives findings from existing fixtures and keeps all ten cases educational", () => {
+  const catalog = context.window.LinuxScopeHealthCatalog;
+  assert.equal(catalog.concepts.length, 10);
+  for (const concept of catalog.concepts) {
+    assert.ok(catalog.cases.some((entry) => entry.concept_id === concept.id));
+  }
+  for (const pid of [null, ...demo.snapshot(null).processes.map((entry) => entry.pid)]) {
+    const report = demo.health(pid);
+    assert.equal(report.coverage.length, 10);
+    assert.ok(report.coverage.every((entry) => entry.status !== "observed"));
+    const mount = demo.storage().mounts[0];
+    assert.equal(report.findings[0].evidence[0].values.free_inodes, mount.free_inodes);
+    assert.ok(BigInt(mount.free_inodes) > 0n, "headroom warning must not claim exhaustion");
+    assert.equal(report.findings.some((entry) => entry.concept_id === "deleted-open"),
+      pid != null && demo.snapshot(pid).selected.descriptors.some((entry) => entry.unlinked));
+    if (pid != null) {
+      assert.equal(report.target.pid, pid);
+      assert.equal(report.target.start_ticks, String(demo.snapshot(pid).selected.process.start_ticks));
+    }
+    for (const finding of report.findings) {
+      assert.ok(catalog.concepts.some((entry) => entry.id === finding.concept_id));
+      assert.ok(finding.evidence.every((entry) => entry.source.includes("ILLUSTRATIVE")));
+    }
+  }
+  const report = demo.health(demo.defaultPid);
+  report.findings[0].title = "modified";
+  assert.notEqual(demo.health(demo.defaultPid).findings[0].title, "modified");
 });

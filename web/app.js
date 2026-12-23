@@ -20,9 +20,11 @@ const views = {
   trace: ["Timeline / Trace", "Across the user / kernel boundary", "Attach explicitly to selected threads; inspect syscall chronology or measured perf counters."],
   resolver: ["Resolver / DNS", "From naming policy to wire evidence", "Inspect the selected process's NSS, hosts and resolver configuration without issuing a DNS query."],
   boot: ["Boot → services", "From boot evidence to a running process", "Separate firmware/GRUB gaps from current-kernel, namespace PID1 and available service evidence."],
+  health: ["Health / Warnings", "Evidence first. Conclusions second.", "Investigate bounded observations, understand their limits and follow safe verification steps."],
 };
-const viewKeys = { overview: "1", processes: "2", descriptors: "3", graph: "4", sockets: "5", learn: "6", lab: "7", threads: "8", binary: "9", memory: "M", disk: "D", traffic: "N", trace: "T", resolver: "L", boot: "B" };
+const viewKeys = { overview: "1", processes: "2", descriptors: "3", graph: "4", sockets: "5", learn: "6", lab: "7", threads: "8", binary: "9", memory: "M", disk: "D", traffic: "N", trace: "T", resolver: "L", boot: "B", health: "H" };
 const resourcePanels = {
+  health: { endpoint: "health", render: renderHealth, error: "health-error", identityQuery: true },
   threads: { endpoint: "cpu", render: renderCpu, error: "cpu-error" },
   binary: { endpoint: "binary", render: renderBinary, error: "binary-error", needsPid: true },
   memory: { endpoint: "memory", render: renderMemory, error: "memory-error" },
@@ -314,6 +316,7 @@ function setView(view) {
   $("trace-view").hidden = view !== "trace";
   $("resolver-view").hidden = view !== "resolver";
   $("boot-view").hidden = view !== "boot";
+  $("health-view").hidden = view !== "health";
   $("overview-insight").hidden = view !== "overview";
   $("warnings-panel").hidden = educational;
   $("refresh").hidden = educational;
@@ -340,6 +343,8 @@ function selectProcess(pid) {
   renderMemory(null);
   renderStorage(null);
   renderResolver(null);
+  renderHealth(null);
+  if ($("concept-dialog").open) $("concept-dialog").close();
   $("storage-process").replaceChildren();
   refresh();
 }
@@ -484,6 +489,11 @@ function renderDetails(detail) {
 }
 
 function renderCpu(report) {
+  recordConceptMetrics("threads", report, report ? {
+    captured_unix_ms: report.captured_unix_ms, interval_ms: report.interval_ms,
+    pid: report.pid, process_start_ticks: report.process_start_ticks, logical_cpus: report.logical_cpus,
+    cpus: report.cpus.slice(0, 9), note: "First nine CPU rows only; full panel retains all collected rows.",
+  } : null);
   const metric = (value) => value == null ? "N/A" : value.toFixed(1);
   $("cpu-rows").replaceChildren();
   $("thread-rows").replaceChildren();
@@ -550,11 +560,19 @@ async function refreshResource(pid, version) {
       if (!response.ok) throw new Error(report.error ?? `HTTP ${response.status}`);
     }
     if (version !== state.version || state.view !== view) return;
-    if (target != null && (report.process_start_ticks ?? report.context?.process.start_ticks) !== state.startTicks) {
+    if (view === "health" && target != null && report.target?.pid !== target) {
+      throw new Error("Health evidence belongs to a different process.");
+    }
+    if (target != null && (report.process_start_ticks ?? report.context?.process?.start_ticks ?? report.target?.start_ticks) !== state.startTicks) {
       throw new Error("Process identity changed between observations; select it again.");
     }
     panel.render(report);
-    const warnings = [...state.snapshot.warnings, ...(state.snapshot.selected?.warnings ?? []), ...(report.warnings ?? [])];
+    const coverageNotes = view === "health" ? [
+      ...(report.limitations ?? []),
+      ...(report.coverage ?? []).filter((entry) => entry.status !== "observed")
+        .map((entry) => `${entry.concept_id} / ${entry.status} / ${entry.scope}: ${entry.detail}`),
+    ] : [];
+    const warnings = [...state.snapshot.warnings, ...(state.snapshot.selected?.warnings ?? []), ...(report.warnings ?? []), ...coverageNotes];
     text("warning-count", warnings.length);
     text("warnings", warnings.join("\n") || "No collection warnings. Observations are not atomic.");
   } catch (error) {
@@ -634,11 +652,18 @@ function renderBinary(report) {
 }
 
 function renderMemory(report) {
+  recordConceptMetrics("memory", report, report ? {
+    pid: report.pid, process_start_ticks: report.process_start_ticks,
+    host_bytes: report.host_bytes, process_bytes: report.process_bytes, rollup_bytes: report.rollup_bytes,
+    pressure: report.pressure, cgroup: report.cgroup, fault_rates: report.fault_rates, note: report.note,
+  } : null);
   const populate = (id, values) => {
     $(id).replaceChildren();
     if (values == null) { $(id).append(el("p", "subtle", "Unavailable / no process selected")); return; }
     for (const [key, value] of Object.entries(values)) {
-      $(id).append(el("dt", "", key), el("dd", "mono", `${BigInt(value).toLocaleString("en-US")} B`));
+      const label = el("dt", "", key);
+      if (["MemAvailable", "Cached", "VmRSS", "Rss", "Pss"].includes(key)) label.append(conceptButton("memory", "Explain"));
+      $(id).append(label, el("dd", "mono", `${BigInt(value).toLocaleString("en-US")} B`));
     }
   };
   populate("memory-host", report?.host_bytes);
@@ -677,6 +702,10 @@ function renderMemory(report) {
 }
 
 function renderStorage(report) {
+  recordConceptMetrics("disk", report, report ? {
+    interval_ms: report.interval_ms, mounts: report.mounts.slice(0, 8), devices: report.devices.slice(0, 8),
+    note: "First eight mount/device rows only. " + report.note,
+  } : null);
   $("mount-rows").replaceChildren();
   $("device-rows").replaceChildren();
   text("storage-scope", report?.note ?? "");
@@ -973,6 +1002,7 @@ $("menu-backdrop").addEventListener("click", () => {
   $("menu-toggle").setAttribute("aria-expanded", "false");
 });
 document.addEventListener("keydown", (event) => {
+  if ($("concept-dialog").open) return;
   if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "k") {
     event.preventDefault();
     if ($("command-dialog").open) $("command-dialog").close();
@@ -989,6 +1019,7 @@ document.addEventListener("keydown", (event) => {
   else if (event.key.toLowerCase() === "t") setView("trace");
   else if (event.key.toLowerCase() === "l") setView("resolver");
   else if (event.key.toLowerCase() === "b") setView("boot");
+  else if (event.key.toLowerCase() === "h") setView("health");
   else if (event.key === "?") $("shortcut-dialog").showModal();
   else if (["ArrowDown", "ArrowUp"].includes(event.key) && ["overview", "processes"].includes(state.view)) {
     event.preventDefault();
@@ -1032,6 +1063,7 @@ if (demo) {
   text("footer-source", "Static demo / Rust collector available locally");
 }
 resetLab();
+initializeHealth();
 const initialView = new URLSearchParams(location.search).get("view");
 setView(initialView && Object.hasOwn(views, initialView) ? initialView : "overview");
 loadExplanation();

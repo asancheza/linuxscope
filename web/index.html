@@ -9,6 +9,8 @@
   <link rel="icon" type="image/svg+xml" href="./favicon.svg">
   <link rel="stylesheet" href="./style.css">
   <script src="./demo-data.js" defer></script>
+  <script src="./health-catalog.js" defer></script>
+  <script src="./health.js" defer></script>
   <script src="./app.js" defer></script>
 </head>
 <body>
@@ -40,6 +42,7 @@
     <div class="workspace-label resource-label">Process context</div>
     <nav id="navigation" aria-label="Process context">
       <button class="nav-item active" data-view="overview"><svg class="icon"><use href="#i-grid"/></svg><span>Overview</span><kbd>1</kbd></button>
+      <button class="nav-item" data-view="health"><svg class="icon"><use href="#i-check"/></svg><span>Health / Warnings</span><kbd>H</kbd></button>
       <button class="nav-item" data-view="boot"><svg class="icon"><use href="#i-terminal"/></svg><span>Boot → services</span><kbd>B</kbd></button>
       <button class="nav-item" data-view="processes"><svg class="icon"><use href="#i-process"/></svg><span>Processes</span><kbd>2</kbd></button>
       <button class="nav-item" data-view="threads"><svg class="icon"><use href="#i-process"/></svg><span>Threads &amp; CPU</span><kbd>8</kbd></button>
@@ -109,6 +112,16 @@
             <div id="unlinked-note" class="observation" hidden><span class="tiny-dot"></span><p id="unlinked-text"></p></div>
           </div>
         </aside>
+      </section>
+      <section id="health-view" hidden aria-label="Health and warnings">
+        <div id="health-error" class="error-notice" role="alert" hidden></div>
+        <p id="health-summary" class="observation" role="status">No health observations collected. Unknown is not healthy.</p>
+        <p id="health-source" class="cpu-summary"></p>
+        <div class="health-controls"><label for="health-severity">Severity</label><select id="health-severity"><option value="all">All findings</option><option value="critical">Critical</option><option value="warning">Warning</option><option value="info">Information</option></select><span class="subtle">No repair, tracing, scan or configuration change is started here.</span></div>
+        <div id="health-findings" class="health-findings"></div>
+        <details class="data-panel health-coverage" open><summary>Collection coverage &amp; missing evidence</summary><p class="subtle">Observed means checked, not universally healthy. Denied, unsupported, unknown and not selected remain distinct.</p><div id="health-coverage"></div></details>
+        <details class="data-panel health-coverage"><summary>Collected observations · including non-triggering measurements</summary><div id="health-observations"></div></details>
+        <details class="data-panel health-cases"><summary>Guided investigations · concepts, not failure injection</summary><p class="subtle">Start from a symptom or metric. These are safe reading/checking paths, not live incidents or runnable experiments.</p><div id="health-case-links" class="health-concept-links"></div></details>
       </section>
       <section id="descriptor-view" class="data-panel" hidden><div class="panel-toolbar"><div class="panel-title">Descriptor table<span class="count-pill" id="descriptor-count">0</span></div><span class="subtle">Offsets and identities from fdinfo / stat</span></div><div class="table-wrap wide-table"><table><thead><tr><th>FD</th><th>TYPE</th><th>TARGET</th><th>DEVICE : INODE</th><th>OFFSET</th><th>FLAGS / MOUNT</th></tr></thead><tbody id="descriptor-rows"></tbody></table><div class="selection-empty empty-state"><svg class="icon"><use href="#i-file"/></svg><h3>Follow an open descriptor</h3><p>Select a process above to inspect its descriptor table.</p></div></div><div class="panel-footer">FD numbers are process-local. A shared target does not prove a shared open file description.</div></section>
       <section id="graph-view" class="data-panel" hidden><div class="panel-toolbar"><div class="panel-title">Resource relationships</div><span class="legend"><span class="tiny-dot"></span>Observed targets<span class="unknown-dot"></span>OFD identity unknown</span></div><div id="resource-graph"></div><div class="selection-empty empty-state"><svg class="icon"><use href="#i-graph"/></svg><h3>Everything is connected</h3><p>Select a process to follow its descriptors to filesystem and socket targets.</p></div><div class="graph-caveat"><svg class="icon"><use href="#i-book"/></svg><p><strong>A graph of observations, not assumptions.</strong> Matching inode, offset and flags cannot establish OFD sharing. The playground can show OFDs because it controls how descriptors are created.</p><button class="text-button" data-view="lab">Open playground &rarr;</button></div></section>
@@ -199,5 +212,9 @@
   <dialog id="command-dialog" aria-label="Search navigation"><div class="palette-search"><svg class="icon"><use href="#i-search"/></svg><input id="command-filter" placeholder="Where would you like to go?" aria-label="Search navigation"><button id="command-close" class="text-button">Esc</button></div><div id="command-results"></div><div class="palette-footer">Navigate LinuxScope<span>Nothing here executes a shell command</span></div></dialog>
   <dialog id="shortcut-dialog" aria-labelledby="shortcut-title"><div class="dialog-heading"><h2 id="shortcut-title">A little less clicking</h2><button class="text-button" id="shortcut-close">Close</button></div><dl class="shortcut-list"><dt>Search navigation</dt><dd><kbd>Ctrl / Cmd K</kbd></dd><dt>Switch section</dt><dd><kbd>1</kbd> &ndash; <kbd>9</kbd></dd><dt>Memory / storage</dt><dd><kbd>M</kbd> / <kbd>D</kbd></dd><dt>Traffic / timeline</dt><dd><kbd>N</kbd> / <kbd>T</kbd></dd><dt>Filter processes</dt><dd><kbd>/</kbd></dd><dt>Move between processes</dt><dd><kbd>&uarr;</kbd> <kbd>&darr;</kbd></dd><dt>Inspect process</dt><dd><kbd>Enter</kbd></dd><dt>Refresh snapshot</dt><dd><kbd>R</kbd></dd><dt>Keyboard shortcuts</dt><dd><kbd>?</kbd></dd></dl></dialog>
   <div id="toast" class="toast" role="status" hidden></div>
+  <dialog id="concept-dialog" class="concept-drawer" aria-labelledby="concept-title">
+    <header class="concept-heading"><div><span class="section-label">CONCEPT IN CONTEXT</span><h2 id="concept-title">Linux concept</h2></div><button id="concept-close" class="button secondary" autofocus>Close <kbd>Esc</kbd></button></header>
+    <div id="concept-content"></div>
+  </dialog>
 </body>
 </html>

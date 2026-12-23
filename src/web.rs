@@ -1,5 +1,6 @@
 use crate::{
-    FD_EXPLANATION, binary, boot, collector, cpu, memory, resolver, storage, tracing, traffic,
+    FD_EXPLANATION, binary, boot, collector, cpu, health, memory, resolver, storage, tracing,
+    traffic,
 };
 use anyhow::{Result, bail};
 use axum::{
@@ -291,6 +292,47 @@ async fn snapshot(Query(selection): Query<Selection>) -> Response {
     collect_json(move || collector::snapshot(selection.pid)).await
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct HealthSelection {
+    pid: Option<u32>,
+    start_ticks: Option<String>,
+}
+
+async fn health_report(
+    State(state): State<Arc<AppState>>,
+    Query(input): Query<HealthSelection>,
+) -> Response {
+    if input.pid.is_some() != input.start_ticks.is_some() {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({
+                "error": "Select both pid and start_ticks, or neither for system scope."
+            })),
+        )
+            .into_response();
+    }
+    collect_json(move || {
+        let trace = state.tracing.snapshot()?;
+        let report = health::inspect(
+            health::HealthOptions {
+                pid: input.pid,
+                interval: std::time::Duration::from_millis(200),
+            },
+            trace.as_ref(),
+        )?;
+        if let Some(pid) = input.pid
+            && !report.target.as_ref().is_some_and(|target| {
+                target.pid == pid && Some(&target.start_ticks) == input.start_ticks.as_ref()
+            })
+        {
+            bail!("selected process lifetime changed or was unavailable during health collection");
+        }
+        Ok(report)
+    })
+    .await
+}
+
 async fn collect_json<T: serde::Serialize + Send + 'static>(
     collect: impl FnOnce() -> Result<T> + Send + 'static,
 ) -> Response {
@@ -425,6 +467,24 @@ fn configured_router(state: Arc<AppState>) -> Router {
             }),
         )
         .route(
+            "/health.js",
+            get(|| async {
+                (
+                    [(header::CONTENT_TYPE, "text/javascript; charset=utf-8")],
+                    include_str!("../web/health.js"),
+                )
+            }),
+        )
+        .route(
+            "/health-catalog.js",
+            get(|| async {
+                (
+                    [(header::CONTENT_TYPE, "text/javascript; charset=utf-8")],
+                    include_str!("../web/health-catalog.js"),
+                )
+            }),
+        )
+        .route(
             "/favicon.svg",
             get(|| async {
                 (
@@ -461,6 +521,9 @@ fn configured_router(state: Arc<AppState>) -> Router {
             }),
         )
         .route("/api/snapshot", get(snapshot))
+        .route("/api/health", get(health_report))
+        .route("/api/concepts", get(|| async { Json(health::concepts()) }))
+        .route("/api/cases", get(|| async { Json(health::cases()) }))
         .route("/api/cpu", get(cpu_report))
         .route("/api/binary", get(binary_report))
         .route("/api/memory", get(memory_report))
