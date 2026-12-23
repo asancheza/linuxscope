@@ -58,7 +58,7 @@ dependencies are required.
   CPU/load/quota, I/O waits, TCP states, process states and permission failures.
   Each separates observations from hypotheses and offers safe verification,
   not repair actions or failure-injection experiments.
-- Understand: a progressive English course with eight modules and 28 lessons.
+- Understand: a progressive English course with ten modules and 48 lessons.
   Each combines a mental model, schematic diagram, scoped LinuxScope observation,
   read-only command suggestions, common mistakes and a reasoned diagnostic question.
 - Real, bounded `open` / `dup` / `fork` / `unlink` educational experiment.
@@ -163,13 +163,17 @@ The UI theme toggle is session-local and does not store browser preferences.
 ### Understand: a guided Linux internals course
 
 Open [Understand](https://alejandrosanchezacosta.com/linuxscope/demo/?view=learn)
-or press `6` in the workspace. The English course progresses through **eight
-modules and 28 lessons**, rather than a glossary of isolated definitions.
+or press `6` in the workspace. The English course progresses through **ten
+modules and 48 lessons**, rather than a glossary of isolated definitions.
+The reader opens directly on the syllabus and lesson, with scope/safety notes
+in a compact disclosure instead of a separate introduction header.
 
 | Module | Topics |
 |---|---|
-| User space and the kernel | Execution domains, syscalls/errors, boot, ELF and exec |
-| Tasks and communication | Processes/threads, fork/exec/wait, states/signals, pipes and IPC |
+| User space and the kernel | Execution domains, syscalls/errors, interrupts/exceptions, procfs/sysfs, devices/drivers |
+| Firmware to PID 1 | BIOS/UEFI, bootloaders/arguments, kernel startup, initramfs/root handover, namespace init, services/readiness |
+| Binaries and runtime | ELF identity, segments/sections, exec, dynamic linking, symbols/relocations/debugging, startup/mappings |
+| Tasks and communication | Processes/threads/clone, fork/exec/wait, runnable versus running, S/D waits, signals/job control, zombies/orphans/subreapers, IPC |
 | CPU and scheduling | Utilization/load, affinity/quota, contention and latency |
 | Virtual memory | Mappings/faults/COW, RSS/PSS/cache/swap, reclaim and OOM |
 | VFS and storage | FD/OFD/inode, links/unlink, blocks/inodes/quotas, writeback/I/O |

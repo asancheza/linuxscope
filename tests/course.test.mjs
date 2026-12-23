@@ -12,7 +12,7 @@ const course = context.window.LinuxScopeCourse;
 
 test("the learning path covers all layers with complete lesson flows and working evidence links", async () => {
   assert.deepEqual(Array.from(course.modules, (module) => module.id), [
-    "foundations", "tasks", "scheduling", "memory", "vfs-storage", "network", "isolation", "investigation",
+    "foundations", "boot", "binaries", "tasks", "scheduling", "memory", "vfs-storage", "network", "isolation", "investigation",
   ]);
   const html = await readFile(new URL("web/index.html", root), "utf8");
   const views = new Set([...html.matchAll(/data-view="([^"]+)"/g)].map((match) => match[1]));
@@ -38,13 +38,19 @@ test("the learning path covers all layers with complete lesson flows and working
       }
     }
   }
+  for (const id of ["firmware-bios-uefi", "bootloader-kernel-command-line", "kernel-startup",
+    "initramfs-root-transition", "pid-one", "services-targets-readiness", "elf-identity",
+    "elf-segments-sections", "exec-image-replacement", "dynamic-linker", "symbols-relocations-debug",
+    "runtime-startup-layout", "runnable-versus-running", "sleep-wakeup", "signals-job-control",
+    "zombies-orphans-reaping"]) assert.ok(ids.has(id), `missing dedicated lesson: ${id}`);
 });
 
 test("course commands remain non-mutating suggestions rather than shell programs", () => {
-  const readers = new Set(["uname", "cat", "ls", "head", "readlink", "ps", "grep", "ss", "df", "id", "pahole", "date", "getconf", "lsof"]);
+  const readers = new Set(["uname", "cat", "ls", "head", "readlink", "ps", "grep", "ss", "df", "id", "pahole", "date", "getconf", "lsof", "readelf", "systemctl"]);
   for (const module of course.modules) for (const lesson of module.lessons) for (const { text } of lesson.commands) {
     assert.ok(readers.has(text.split(/\s+/)[0]), `${lesson.id}: ${text}`);
     assert.doesNotMatch(text, /[;><`]|&&|\$\(/, lesson.id);
     if (text.startsWith("pahole ")) assert.doesNotMatch(text, /--btf_encode|--reorganize|(?:^|\s)-[JR](?:\s|$)/);
+    if (text.startsWith("systemctl ")) assert.match(text, /^systemctl --no-pager show [a-zA-Z0-9_.@-]+(?: -p [a-zA-Z]+)+$/);
   }
 });

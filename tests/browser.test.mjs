@@ -93,7 +93,14 @@ test("browser investigation controls, frozen sessions and demo isolation", { ski
     await page.keyboard.press("k");
     assert.equal(await page.locator("#kernel-view").isVisible(), true);
     await page.locator('.nav-item[data-view="learn"]').click();
-    assert.match(await page.locator("#course-count").textContent(), /8 modules.*28 lessons.*English/);
+    assert.equal(await page.locator("#course-count").textContent(),
+      `${context.window.LinuxScopeCourse.modules.length} modules / ${lessons.length} lessons / English`);
+    assert.equal(await page.locator(".topbar").isVisible(), false);
+    assert.equal(await page.locator("#demo-notice").isVisible(), false);
+    assert.equal(await page.locator("#course-source").textContent(), "Demo / no host access");
+    await page.locator(".course-safety > summary").click();
+    assert.equal(await page.locator("#course-safety").isVisible(), true);
+    await page.locator(".course-safety > summary").click();
     for (let index = 0; index < lessons.length; index++) {
       assert.equal(await page.locator("#course-lesson-title").textContent(), lessons[index].title);
       assert.equal(await page.locator("#course-lesson .course-section").count(), 7);
@@ -117,12 +124,27 @@ test("browser investigation controls, frozen sessions and demo isolation", { ski
     await page.locator('.nav-item[data-view="learn"]').click();
     assert.equal(await page.locator("#course-lesson-title").textContent(), "FD -> open file description -> inode");
     await page.setViewportSize({ width: 390, height: 844 });
+    await page.locator("#menu-toggle").click();
+    await page.locator('.nav-item[data-view="overview"]').click();
+    assert.equal(await page.locator(".page-heading").evaluate((node) => node.classList.contains("sr-only")), false);
+    assert.equal(await page.locator("#demo-notice").isVisible(), true);
+    await page.locator("#menu-toggle").click();
+    await page.locator('.nav-item[data-view="learn"]').click();
     await page.locator("#course-next").click();
     assert.equal(await page.locator("#course-syllabus-box").evaluate((node) => node.open), false);
     assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), "course reader must not overflow mobile viewport");
     await page.setViewportSize({ width: 1280, height: 900 });
     await page.goto(`${origin}/?demo=1&view=learn&lesson=dns-nss`);
     await page.locator("#course-lesson-title").filter({ hasText: "hostname lookup" }).waitFor();
+    const lessonTop = await page.locator("#course-lesson-title").evaluate((node) => node.getBoundingClientRect().top);
+    assert.ok(lessonTop >= 0 && lessonTop < 180, "desktop course should open directly on the lesson, not a header");
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.reload();
+    await page.locator("#course-lesson-title").waitFor();
+    const mobileLessonTop = await page.locator("#course-lesson-title").evaluate((node) => node.getBoundingClientRect().top);
+    assert.ok(mobileLessonTop >= 0 && mobileLessonTop < 230, `mobile navigation and syllabus must leave the lesson above the fold, got ${mobileLessonTop}px`);
+    assert.equal(await page.locator("#menu-toggle").isVisible(), true);
+    await page.setViewportSize({ width: 1280, height: 900 });
     assert.deepEqual(apiRequests, []);
     await page.goto(`${origin}/?view=learn&lesson=cgroup-scopes`);
     await page.locator("#course-lesson-title").filter({ hasText: "Cgroups constrain" }).waitFor();
