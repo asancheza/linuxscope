@@ -13,7 +13,7 @@ pub fn concepts() -> Vec<Concept> {
         ("deleted-open", "Unlinked but open objects",
             "unlink removes a name. An open regular object with metadata nlink=0 has no directory links, but references can retain it. FDs may share an OFD and other processes or mappings may retain the object. memfd and temporary anonymous objects can be intentional.",
             &["A '(deleted)' name suffix is not link-count evidence.", "File size is not a reclaimable-byte estimate; sparse allocation, sharing and other references matter.", "Never sum repeated FDs as independent disk storage."],
-            &["Inspect /proc/PID/fd and metadata of a specific FD; verify PID start_ticks.", "stat -L -- /proc/PID/fd/FD", "If already available, lsof -p PID +L1; correlate device/inode and application log rotation behavior."]),
+            &["Inspect /proc/PID/fd and metadata of a specific FD; verify PID start_ticks.", "stat -L -- /proc/PID/fd/FD", "If already available, lsof -a -p PID +L1; correlate device/inode and application log rotation behavior."]),
         ("fd-ofd", "Descriptors, open file descriptions and kernel tables",
             "An FD is a per-process table index. An OFD is a kernel object with offset/status state; dup and fork can share it. RLIMIT_NOFILE is a process soft limit on descriptor allocation; file-nr/file-max concern global kernel file-description accounting. EMFILE and ENFILE are distinct, with syscall-specific exceptions.",
             &["FD count is not OFD count; identical inode/offset/flags do not prove sharing.", "Unlimited or inaccessible limits must not become zero.", "A count near a limit is not proof of an actual failed allocation.", "Sparse high FD numbers and limits changed after allocation can affect interpretation."],
