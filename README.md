@@ -58,6 +58,9 @@ dependencies are required.
   CPU/load/quota, I/O waits, TCP states, process states and permission failures.
   Each separates observations from hypotheses and offers safe verification,
   not repair actions or failure-injection experiments.
+- Understand: a progressive English course with eight modules and 28 lessons.
+  Each combines a mental model, schematic diagram, scoped LinuxScope observation,
+  read-only command suggestions, common mistakes and a reasoned diagnostic question.
 - Real, bounded `open` / `dup` / `fork` / `unlink` educational experiment.
 
 No native Aya/eBPF, full kernel-internals tracing, historical storage, automatic root-cause diagnosis,
@@ -134,7 +137,7 @@ Build the static site with Node.js 20 or later:
 
 ```sh
 node scripts/build-pages.mjs
-node --test tests/pages.test.mjs
+node --test tests/pages.test.mjs tests/course.test.mjs
 ```
 
 `dist/` contains the project homepage at its root and the workspace at `/demo/`,
@@ -156,6 +159,46 @@ across investigative views; a changed lifetime requires explicit reselection.
 `/` filters processes, arrows move between
 process rows, Enter inspects, `R` refreshes and Ctrl/Cmd-K opens navigation search.
 The UI theme toggle is session-local and does not store browser preferences.
+
+### Understand: a guided Linux internals course
+
+Open [Understand](https://alejandrosanchezacosta.com/linuxscope/demo/?view=learn)
+or press `6` in the workspace. The English course progresses through **eight
+modules and 28 lessons**, rather than a glossary of isolated definitions.
+
+| Module | Topics |
+|---|---|
+| User space and the kernel | Execution domains, syscalls/errors, boot, ELF and exec |
+| Tasks and communication | Processes/threads, fork/exec/wait, states/signals, pipes and IPC |
+| CPU and scheduling | Utilization/load, affinity/quota, contention and latency |
+| Virtual memory | Mappings/faults/COW, RSS/PSS/cache/swap, reclaim and OOM |
+| VFS and storage | FD/OFD/inode, links/unlink, blocks/inodes/quotas, writeback/I/O |
+| Networking | Socket references, TCP lifecycle, NSS/DNS, capture boundaries |
+| Isolation and access | Credentials/permissions, namespaces, cgroup hierarchy |
+| Investigation | Kernel layouts, hypothesis testing, disk-full and slow-service cases |
+
+Every lesson includes a mental model, an explicitly schematic diagram, an
+observable exercise linked to existing LinuxScope views, read-only terminal
+suggestions with scope notes, common wrong conclusions, and a diagnostic
+question with an initially hidden reasoned answer. Module references point to
+Linux man-pages and kernel documentation. `task_struct`, `mm_struct` and file
+reference models are introduced before the pahole lesson; type links inspect
+layouts, never live kernel values.
+
+The syllabus, previous/next controls and `lesson` URL parameter support direct
+links, for example
+[FD/OFD/inode](https://alejandrosanchezacosta.com/linuxscope/demo/?view=learn&lesson=fd-ofd-inode).
+The reader works in the static demo and on non-Linux hosts. It does not execute
+commands, grade answers, store learner progress or award a certification.
+While Understand is active, new periodic native snapshot collection is paused.
+An observation link opens the normal view and its read-only collection;
+capture, tracing, scans and native pahole still require their explicit controls.
+Previously started sessions and already in-flight requests can finish normally.
+
+The curriculum lives in `web/course-data.js`; `web/course.js` renders the same
+content in the embedded server and the hashed Pages build. Content/schema and
+browser checks cover lesson flows, type/concept links, deep links, focus/mobile
+navigation, unavailable lessons and the absence of native collection while reading.
 
 ### Health and concept-driven investigations
 

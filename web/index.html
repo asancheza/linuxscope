@@ -12,6 +12,8 @@
   <script src="./kernel-types-examples.js" defer></script>
   <script src="./health-catalog.js" defer></script>
   <script src="./health.js" defer></script>
+  <script src="./course-data.js" defer></script>
+  <script src="./course.js" defer></script>
   <script src="./app.js" defer></script>
 </head>
 <body>
@@ -232,11 +234,18 @@
         <article class="reading-card"><h3>Firmware / GRUB → kernel → initramfs → PID1 → services → process</h3><p>This is an evidence map, <strong>not a recording of GRUB execution</strong>. Earlier firmware/bootloader stages may be unavailable from a running system. Current kernel data can describe the VM host while PID1 belongs to this container's namespace. Stage availability and source gaps stay explicit.</p><p>Load bounded, read-only current-boot and optional installed systemd/journal evidence. No boot files are changed and no service is started, stopped or restarted. A verified service MainPID can lead into the ordinary process, memory, syscall, socket and packet investigation.</p><div class="investigation-controls"><label>Optional service unit <input id="boot-unit" placeholder="example.service" autocomplete="off"></label><button id="boot-load" class="button">Load boot evidence</button><button class="button secondary" data-view="processes">Explore running processes</button></div><p id="boot-scope" class="observation"></p><div id="boot-error" class="error-notice" role="alert" hidden></div></article>
         <div id="boot-stages" class="boot-stages thread-panel"></div><article id="boot-report" class="reading-card thread-panel"></article>
       </section>
-      <section id="learn-view" hidden>
-        <div class="concept-intro"><span class="section-label">THREE OBJECTS. THREE DIFFERENT LIFETIMES.</span><h2>A descriptor is not a file.</h2><p>Follow one <code>open()</code> call through the process and into the kernel.</p></div>
-        <div class="concept-grid"><article class="concept-card"><span class="step-number">01 / PROCESS</span><svg class="icon"><use href="#i-process"/></svg><h3>File descriptor</h3><p>A small integer indexing a process's descriptor table. FD 3 in one process is not FD 3 in another.</p><code>FD 3 &rarr; kernel reference</code></article><article class="concept-card"><span class="step-number">02 / KERNEL</span><svg class="icon"><use href="#i-file"/></svg><h3>Open file description</h3><p>The kernel object that holds an open file's offset and status flags. <code>dup()</code> and inherited descriptors can share it.</p><code>offset: 2 &middot; flags: O_RDWR</code></article><article class="concept-card"><span class="step-number">03 / FILESYSTEM</span><svg class="icon"><use href="#i-grid"/></svg><h3>Inode</h3><p>A filesystem object, not its pathname. Separate opens can reach the same inode through different open file descriptions.</p><code>device + inode identity</code></article></div>
-        <div class="learning-split"><article class="reading-card"><h3>The rule worth remembering</h3><blockquote>A file descriptor belongs to a process's descriptor table, an open file description belongs to the kernel, and an inode represents a filesystem object.</blockquote><p>Many FDs can reference one OFD. Many OFDs can reference one inode. Descriptor flags such as <code>FD_CLOEXEC</code> belong to the FD, not the OFD.</p><button class="button accent" data-view="lab">Make it click in the playground<svg class="icon"><use href="#i-arrow"/></svg></button></article><article class="reading-card"><h3>From concept to evidence</h3><div class="code-example"><span># List process descriptors</span><code>ls -l /proc/1234/fd</code><span># Observe offsets, flags and mount IDs</span><code>cat /proc/1234/fdinfo/3</code><span># Inspect limits and open targets</span><code>cat /proc/1234/limits<br>lsof -p 1234</code></div></article></div>
-        <details class="reading-card reference"><summary>Full explanation and important caveats</summary><pre id="explanation"></pre></details>
+      <section id="learn-view" hidden aria-label="English Linux internals course">
+        <div class="concept-intro"><span class="section-label" id="course-count">ENGLISH LINUX INTERNALS COURSE</span><h2>Understand the model. Follow the evidence.</h2><p id="course-introduction"></p></div>
+        <details class="reading-card course-safety"><summary>Before you begin: scope, safety and demo boundaries</summary><p id="course-safety"></p><p>No login, completion score or simulated certification. Work through the reasoning, then compare it with observations from an authorized environment. The lesson URL preserves your place.</p></details>
+        <div class="course-grid">
+          <details id="course-syllabus-box" class="data-panel" open><summary class="panel-toolbar">Learning path</summary><nav id="course-syllabus" aria-label="Course syllabus"></nav></details>
+          <div class="course-reader">
+            <div class="course-toolbar"><span id="course-position" role="status">Choose a lesson</span><a id="course-permalink">Lesson link</a></div>
+            <article id="course-lesson" class="reading-card"></article>
+            <nav class="course-pagination" aria-label="Lesson navigation"><button id="course-previous" type="button" class="button secondary" disabled>Previous lesson</button><button id="course-next" type="button" class="button" disabled>Next lesson</button></nav>
+          </div>
+        </div>
+        <details class="reading-card reference"><summary>Quick reference: file descriptors, OFDs and inodes</summary><pre id="explanation"></pre></details>
       </section>
       <section id="lab-view" hidden>
         <div class="lab-banner"><svg class="icon"><use href="#i-flask"/></svg><div><strong>A small experiment. A real mental model.</strong><p>Browser simulation only. No syscalls or host access. Tracks this file's FDs only, up to 8 per process; standard FDs 0-2 are omitted.</p></div><button id="lab-reset" class="button secondary"><svg class="icon"><use href="#i-refresh"/></svg>Reset</button></div>

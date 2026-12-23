@@ -493,6 +493,24 @@ fn configured_router(state: Arc<AppState>) -> Router {
             }),
         )
         .route(
+            "/course-data.js",
+            get(|| async {
+                (
+                    [(header::CONTENT_TYPE, "text/javascript; charset=utf-8")],
+                    include_str!("../web/course-data.js"),
+                )
+            }),
+        )
+        .route(
+            "/course.js",
+            get(|| async {
+                (
+                    [(header::CONTENT_TYPE, "text/javascript; charset=utf-8")],
+                    include_str!("../web/course.js"),
+                )
+            }),
+        )
+        .route(
             "/health.js",
             get(|| async {
                 (

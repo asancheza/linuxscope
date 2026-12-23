@@ -68,6 +68,8 @@ fn serves_embedded_assets_and_rejects_foreign_browser_access() {
                 "/app.js",
                 "/demo-data.js",
                 "/kernel-types-examples.js",
+                "/course-data.js",
+                "/course.js",
                 "/health.js",
                 "/health-catalog.js",
                 "/style.css",

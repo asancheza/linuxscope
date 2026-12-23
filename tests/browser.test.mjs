@@ -13,7 +13,9 @@ test("browser investigation controls, frozen sessions and demo isolation", { ski
   const fixture = context.window.LinuxScopeDemo;
   vm.runInNewContext(await readFile(new URL("kernel-types-examples.js", root), "utf8"), context);
   const kernelExamples = context.window.LinuxScopeKernelTypeExamples;
-  const assets = new Map(await Promise.all(["index.html", "app.js", "demo-data.js", "kernel-types-examples.js", "health.js", "health-catalog.js", "style.css", "favicon.svg", "InterVariable.woff2"]
+  vm.runInNewContext(await readFile(new URL("course-data.js", root), "utf8"), context);
+  const lessons = context.window.LinuxScopeCourse.modules.flatMap((module) => module.lessons);
+  const assets = new Map(await Promise.all(["index.html", "app.js", "demo-data.js", "kernel-types-examples.js", "health.js", "health-catalog.js", "course-data.js", "course.js", "style.css", "favicon.svg", "InterVariable.woff2"]
     .map(async (file) => [file, await readFile(new URL(file, root))])));
   const server = createServer((request, response) => {
     const file = new URL(request.url, "http://local").pathname.slice(1) || "index.html";
@@ -90,7 +92,47 @@ test("browser investigation controls, frozen sessions and demo isolation", { ski
     await page.locator("#page-title").click();
     await page.keyboard.press("k");
     assert.equal(await page.locator("#kernel-view").isVisible(), true);
+    await page.locator('.nav-item[data-view="learn"]').click();
+    assert.match(await page.locator("#course-count").textContent(), /8 modules.*28 lessons.*English/);
+    for (let index = 0; index < lessons.length; index++) {
+      assert.equal(await page.locator("#course-lesson-title").textContent(), lessons[index].title);
+      assert.equal(await page.locator("#course-lesson .course-section").count(), 7);
+      assert.equal(await page.locator("#course-diagram pre").textContent(), lessons[index].diagram);
+      assert.equal(await page.locator(".course-answer").evaluate((node) => node.open), false);
+      await page.locator(".course-answer > summary").click();
+      assert.equal(await page.locator(".course-answer > p").textContent(), lessons[index].question.answer);
+      if (index < lessons.length - 1) {
+        await page.locator("#course-next").click();
+        assert.equal(await page.evaluate(() => document.activeElement.id), "course-lesson-title");
+      }
+    }
+    assert.equal(await page.locator("#course-next").isDisabled(), true);
+    await page.locator('[data-lesson-id="fd-ofd-inode"]').click();
+    assert.equal(new URL(page.url()).searchParams.get("lesson"), "fd-ofd-inode");
+    await page.locator("#course-observe").getByRole("button", { name: "Related guided investigation" }).click();
+    await page.locator("#concept-dialog").waitFor();
+    await page.keyboard.press("Escape");
+    await page.locator("#course-observe").getByRole("button", { name: "file layout", exact: true }).click();
+    await page.locator("#kernel-current").filter({ hasText: "struct / union file" }).waitFor();
+    await page.locator('.nav-item[data-view="learn"]').click();
+    assert.equal(await page.locator("#course-lesson-title").textContent(), "FD -> open file description -> inode");
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.locator("#course-next").click();
+    assert.equal(await page.locator("#course-syllabus-box").evaluate((node) => node.open), false);
+    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), "course reader must not overflow mobile viewport");
+    await page.setViewportSize({ width: 1280, height: 900 });
+    await page.goto(`${origin}/?demo=1&view=learn&lesson=dns-nss`);
+    await page.locator("#course-lesson-title").filter({ hasText: "hostname lookup" }).waitFor();
     assert.deepEqual(apiRequests, []);
+    await page.goto(`${origin}/?view=learn&lesson=cgroup-scopes`);
+    await page.locator("#course-lesson-title").filter({ hasText: "Cgroups constrain" }).waitFor();
+    await page.waitForTimeout(3200);
+    assert.ok(apiRequests.every((url) => ["/api/explain", "/api/capabilities"].includes(new URL(url).pathname)),
+      "reading the native course must not collect snapshots, health, tracing or capture");
+    assert.equal(await page.locator("#mode-badge").textContent(), "STATIC COURSE");
+    await page.goto(`${origin}/?demo=1&view=learn&lesson=missing-lesson`);
+    await page.locator("#course-lesson h2").filter({ hasText: "not found" }).waitFor();
+    assert.equal(await page.locator("#course-next").isDisabled(), true);
     await page.unroute("**/api/**");
 
     const mutations = [];
