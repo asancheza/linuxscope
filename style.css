@@ -325,6 +325,17 @@ blockquote { margin: 20px 0; border-left: 2px solid var(--accent); padding-left:
 .reference { margin-top: 20px; padding: 16px 24px; }
 summary { cursor: pointer; font-size: 11px; color: var(--muted); }
 .reference pre { white-space: pre-wrap; overflow-wrap: anywhere; color: var(--muted); font: 10px/1.9 var(--mono); margin-top: 20px; }
+.kernel-controls { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; margin: 18px 0; font-size: 11px; }
+.kernel-controls input, #kernel-member-filter { min-width: 0; max-width: 100%; padding: 8px; border: 1px solid var(--line); border-radius: 4px; background: var(--bg); color: var(--text); }
+.kernel-controls .button { margin: 0; }
+.kernel-grid { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 20px; }
+.kernel-grid > * { min-width: 0; }
+.kernel-member-scroll { max-height: 580px; overflow: auto; }
+.kernel-member-table td:first-child { white-space: pre-wrap; overflow-wrap: anywhere; min-width: 150px; }
+.kernel-layout { margin: 0; padding: 18px; max-height: 580px; overflow: auto; tab-size: 4; color: var(--text); font: 10px/1.8 var(--mono); }
+.kernel-layout-note { color: var(--accent); }
+#kernel-members-empty { padding: 16px; }
+@media (max-width: 1200px) { .kernel-grid { grid-template-columns: minmax(0, 1fr); } }
 .lab-banner { display: flex; align-items: center; gap: 13px; padding: 18px 20px; border: 1px solid var(--line); background: var(--panel); border-radius: 7px; margin-bottom: 18px; }
 .lab-banner > .icon { color: var(--accent); width: 22px; height: 22px; }
 .lab-banner strong { font-size: 12px; font-weight: 450; }
