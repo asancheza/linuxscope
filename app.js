@@ -10,7 +10,7 @@ const views = {
   descriptors: ["File descriptors", "File descriptors", "A process-local handle. A window into the kernel."],
   graph: ["Resource graph", "Follow the references", "From a process to its descriptor table and observed targets."],
   sockets: ["Sockets", "Network, through a process", "Match process descriptors with TCP, UDP and Unix socket entries."],
-  learn: ["Linux internals", "The operating system, made visible", "Build the mental model behind the commands you already use."],
+  learn: ["Linux internals", "Understand Linux, one layer at a time", "A progressive English course: mental models, diagrams, scoped observations and reasoned diagnosis."],
   lab: ["FD playground", "Small operations. Shared state.", "Explore open, dup, fork and unlink in a controlled browser simulation."],
   threads: ["Threads & CPU", "Working, waiting, or competing?", "Inspect logical CPU activity and follow individual threads through the scheduler."],
   binary: ["Binary & ELF", "From ELF to execution", "Inspect loader segments, sections and declared dependencies. Start a real debugger from your terminal."],
@@ -344,6 +344,13 @@ function setView(view) {
   $("menu-toggle").setAttribute("aria-expanded", "false");
   resourcePanels[view]?.render(null);
   if ((resourcePanels[view] || resourcePanels[previousView]) && state.snapshot) refresh();
+  if (previousView === "learn" && view !== "learn") refresh();
+  if (view === "learn") {
+    $("error").hidden = true;
+    text("mode-badge", demo ? "DEMO / COURSE" : "STATIC COURSE");
+    $("mode-badge").className = "mode-badge";
+    text("status", "Static English course / reading starts no native collection");
+  }
   if (typeContext && demo && !kernelReport && !$("kernel-load").disabled) loadKernelType();
 }
 
@@ -888,6 +895,7 @@ function renderSnapshot(snapshot) {
 }
 
 async function refresh() {
+  if (state.view === "learn") return;
   if (state.busy) return;
   state.busy = true;
   const version = state.version;
@@ -1181,6 +1189,7 @@ if (demo) {
 }
 resetLab();
 initializeHealth();
+initializeCourse();
 const initialView = new URLSearchParams(location.search).get("view");
 setView(initialView && Object.hasOwn(views, initialView) ? initialView : "overview");
 loadExplanation();
