@@ -361,6 +361,7 @@ function selectProcess(pid) {
   const process = state.snapshot?.processes.find((p) => p.pid === pid);
   state.startTicks = process ? String(process.start_ticks) : null;
   state.selectionInvalid = false;
+  updateTerminalContext();
   $("traffic-inode").value = "";
   state.version++;
   $("inspector-content").hidden = true;
@@ -450,7 +451,12 @@ function renderInspector(detail) {
     button.type = "button";
     button.setAttribute("aria-label", `Copy ${command}`);
     button.addEventListener("click", () => copyCommand(command));
-    item.append(el("code", "", command), button);
+    const prepare = el("button", "copy-button", "Prepare");
+    prepare.type = "button";
+    prepare.setAttribute("aria-label", `Prepare in terminal: ${command}`);
+    const identity = { pid: process.pid, start_ticks: String(process.start_ticks) };
+    prepare.addEventListener("click", () => prepareTerminalCommand(command, "Process inspector", identity));
+    item.append(el("code", "", command), button, prepare);
     $("quick-commands").append(item);
   }
   const unlinked = detail.descriptors.filter((fd) => fd.kind === "file" && fd.unlinked);
@@ -857,6 +863,7 @@ function renderSnapshot(snapshot) {
   state.snapshot = snapshot;
   const observed = snapshot.selected?.process ?? snapshot.processes.find((process) => process.pid === state.pid);
   state.selectionInvalid = state.pid != null && (!observed || String(observed.start_ticks) !== state.startTicks);
+  updateTerminalContext();
   text("process-identity", state.pid == null ? "No process selected"
     : `PID ${state.pid} · start ${state.startTicks}${state.selectionInvalid ? " · lifetime unavailable/changed; select again" : ""}`);
   const system = snapshot.system;
@@ -1128,6 +1135,7 @@ $("menu-backdrop").addEventListener("click", () => {
   $("menu-toggle").setAttribute("aria-expanded", "false");
 });
 document.addEventListener("keydown", (event) => {
+  if (event.target.closest("#terminal-panel")) return;
   if ($("concept-dialog").open) return;
   if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "k") {
     event.preventDefault();
@@ -1191,6 +1199,7 @@ if (demo) {
 }
 resetLab();
 initializeHealth();
+initializeTerminal();
 initializeCourse();
 const initialView = new URLSearchParams(location.search).get("view");
 setView(initialView && Object.hasOwn(views, initialView) ? initialView : "overview");

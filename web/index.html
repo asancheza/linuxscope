@@ -14,6 +14,7 @@
   <script src="./health.js" defer></script>
   <script src="./course-data.js" defer></script>
   <script src="./course.js" defer></script>
+  <script src="./terminal.js" defer></script>
   <script src="./app.js" defer></script>
 </head>
 <body>
@@ -258,8 +259,17 @@
       <article id="overview-insight" class="insight-strip"><div class="insight-icon"><svg class="icon"><use href="#i-book"/></svg></div><div><strong>The system makes more sense when you can follow the references.</strong><p>Process &rarr; descriptor &rarr; open file description &rarr; inode. Explore what each layer owns.</p></div><button class="text-button" data-view="learn">Understand the model<svg class="icon"><use href="#i-arrow"/></svg></button></article>
       <details id="warnings-panel" class="warnings-panel"><summary><span class="tiny-dot"></span>Collection notes<span id="warning-count" class="count-pill">0</span></summary><pre id="warnings">No snapshot collected yet.</pre></details>
     </div>
-    <footer class="statusbar"><span><span id="status-dot" class="tiny-dot"></span><span id="status" role="status">Connecting to collector...</span></span><span id="footer-source">procfs collector<span class="notice-divider">/</span>explicit investigation controls</span></footer>
+    <footer class="statusbar"><span><span id="status-dot" class="tiny-dot"></span><span id="status" role="status">Connecting to collector...</span></span><button id="terminal-toggle" type="button" class="text-button" aria-controls="terminal-panel" aria-expanded="false">Terminal</button><span id="footer-source">procfs collector<span class="notice-divider">/</span>explicit investigation controls</span></footer>
   </main>
+  <section id="terminal-panel" class="terminal-panel" aria-label="Local terminal" hidden>
+    <header class="terminal-heading"><strong>Local terminal</strong><span id="terminal-status" role="status">Disabled by default. Restart with --enable-terminal, then authorize explicitly.</span><button id="terminal-close" class="text-button" type="button">Close terminal</button></header>
+    <p class="terminal-warning">Real shell with the server user's current permissions. NOT read-only, NOT a sandbox. No elevation or entry into the selected PID's namespaces. Commands may change or delete files.</p>
+    <p id="terminal-identity" class="mono">Execution identity and initial cwd are shown only after authorization. A running shell can change its cwd.</p>
+    <div id="terminal-auth" class="terminal-auth"><label for="terminal-token">Console capability</label><input id="terminal-token" type="password" autocomplete="off" spellcheck="false" placeholder="Ephemeral token from server console"><button id="terminal-start" type="button" class="button secondary">Authorize terminal</button></div>
+    <p id="terminal-error" class="terminal-error" role="alert"></p>
+    <div class="terminal-prepare"><div id="terminal-shortcuts" aria-label="Prepare process resource command"></div><label for="terminal-preview">Prepared command (never sent to shell)</label><textarea id="terminal-preview" class="mono" rows="2" readonly spellcheck="false"></textarea><button id="terminal-copy" type="button" class="text-button" disabled>Copy prepared command</button><p id="terminal-command-context" role="status"></p></div>
+    <div id="terminal-host"></div>
+  </section>
   <dialog id="command-dialog" aria-label="Search navigation"><div class="palette-search"><svg class="icon"><use href="#i-search"/></svg><input id="command-filter" placeholder="Where would you like to go?" aria-label="Search navigation"><button id="command-close" class="text-button">Esc</button></div><div id="command-results"></div><div class="palette-footer">Navigate LinuxScope<span>Nothing here executes a shell command</span></div></dialog>
   <dialog id="shortcut-dialog" aria-labelledby="shortcut-title"><div class="dialog-heading"><h2 id="shortcut-title">A little less clicking</h2><button class="text-button" id="shortcut-close">Close</button></div><dl class="shortcut-list"><dt>Search navigation</dt><dd><kbd>Ctrl / Cmd K</kbd></dd><dt>Switch section</dt><dd><kbd>1</kbd> &ndash; <kbd>9</kbd></dd><dt>Memory / storage</dt><dd><kbd>M</kbd> / <kbd>D</kbd></dd><dt>Traffic / timeline</dt><dd><kbd>N</kbd> / <kbd>T</kbd></dd><dt>Kernel type layouts</dt><dd><kbd>K</kbd></dd><dt>Filter processes</dt><dd><kbd>/</kbd></dd><dt>Move between processes</dt><dd><kbd>&uarr;</kbd> <kbd>&darr;</kbd></dd><dt>Inspect process</dt><dd><kbd>Enter</kbd></dd><dt>Refresh snapshot</dt><dd><kbd>R</kbd></dd><dt>Keyboard shortcuts</dt><dd><kbd>?</kbd></dd></dl></dialog>
   <div id="toast" class="toast" role="status" hidden></div>

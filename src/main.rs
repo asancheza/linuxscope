@@ -188,6 +188,15 @@ enum Command {
         /// Permit explicit bounded strace/perf attachment POSTs
         #[arg(long)]
         enable_tracing: bool,
+        /// Permit a real local shell after explicit browser capability authentication
+        #[arg(long)]
+        enable_terminal: bool,
+        /// Absolute local shell executable; no elevation or selected-process namespace entry
+        #[arg(long, default_value = "/bin/sh")]
+        terminal_shell: PathBuf,
+        /// Initial shell directory (default: server working directory)
+        #[arg(long)]
+        terminal_cwd: Option<PathBuf>,
         /// Trusted BTF/DWARF source; HTTP never accepts file paths (default: running-kernel BTF)
         #[arg(long)]
         kernel_types_source: Option<PathBuf>,
@@ -436,6 +445,9 @@ fn main() -> Result<()> {
             storage_root,
             enable_capture,
             enable_tracing,
+            enable_terminal,
+            terminal_shell,
+            terminal_cwd,
             kernel_types_source,
             kernel_types_format,
         } => web::run(web::WebOptions {
@@ -443,6 +455,9 @@ fn main() -> Result<()> {
             storage_root,
             enable_capture,
             enable_tracing,
+            enable_terminal,
+            terminal_shell,
+            terminal_cwd,
             kernel_types_source,
             kernel_types_format,
         }),

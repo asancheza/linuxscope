@@ -13,6 +13,8 @@ crossterm = "0.29"
 goblin = { version = "0.10.7", default-features = false, features = ["elf32", "elf64", "endian_fd", "std"] }
 libc = "0.2"
 ratatui = "0.30"
+resh-core = { git = "https://github.com/asancheza/resh", rev = "0b5ced2da019d30de5ddc945180ee5a12d129c91" }
+resh-web = { git = "https://github.com/asancheza/resh", rev = "0b5ced2da019d30de5ddc945180ee5a12d129c91" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tempfile = "3"

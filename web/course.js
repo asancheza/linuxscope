@@ -117,7 +117,10 @@ function courseShowLesson(id, focus = false) {
     copy.type = "button";
     copy.setAttribute("aria-label", `Copy command: ${command.text}`);
     copy.addEventListener("click", () => copyCommand(command.text));
-    block.append(code, copy, el("p", "", command.note));
+    const prepare = el("button", "text-button", "Prepare in terminal");
+    prepare.type = "button";
+    prepare.addEventListener("click", () => prepareTerminalCommand(command.text, `Course: ${lesson.title}. ${command.note}`));
+    block.append(code, copy, prepare, el("p", "", command.note));
     commands.append(block);
   }
   container.append(commands);

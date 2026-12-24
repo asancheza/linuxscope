@@ -5,7 +5,7 @@ import { createHash } from "node:crypto";
 const root = new URL("../", import.meta.url);
 const destination = new URL("dist/", root);
 const versions = new Map();
-for (const name of ["app.js", "demo-data.js", "kernel-types-examples.js", "health.js", "health-catalog.js", "course-data.js", "course.js", "style.css", "favicon.svg", "site.css", "site.js"]) {
+for (const name of ["app.js", "terminal.js", "demo-data.js", "kernel-types-examples.js", "health.js", "health-catalog.js", "course-data.js", "course.js", "style.css", "favicon.svg", "site.css", "site.js"]) {
   const directory = name.startsWith("site.") ? "site" : "web";
   const bytes = await readFile(new URL(`${directory}/${name}`, root));
   versions.set(name, createHash("sha256").update(bytes).digest("hex").slice(0, 12));
@@ -18,7 +18,7 @@ function versionAssets(source) {
   });
 }
 await mkdir(destination, { recursive: true });
-for (const name of ["app.js", "demo-data.js", "kernel-types-examples.js", "health.js", "health-catalog.js", "course-data.js", "course.js", "style.css", "favicon.svg", "InterVariable.woff2", "Inter-LICENSE.txt"]) {
+for (const name of ["app.js", "terminal.js", "demo-data.js", "kernel-types-examples.js", "health.js", "health-catalog.js", "course-data.js", "course.js", "style.css", "favicon.svg", "InterVariable.woff2", "Inter-LICENSE.txt"]) {
   await cp(new URL(`web/${name}`, root), new URL(name, destination));
 }
 const html = await readFile(new URL("web/index.html", root), "utf8");
@@ -34,6 +34,7 @@ const demo = html.replace('data-source="live"', 'data-source="demo"')
   .replaceAll('src="./course-data.js"', 'src="../course-data.js"')
   .replaceAll('src="./course.js"', 'src="../course.js"')
   .replaceAll('src="./app.js"', 'src="../app.js"')
+  .replaceAll('src="./terminal.js"', 'src="../terminal.js"')
   .replace('class="brand" href="./"', 'class="brand" href="../" target="_top"');
 await writeFile(new URL("demo/index.html", destination), versionAssets(demo));
 const home = await readFile(new URL("site/index.html", root), "utf8");

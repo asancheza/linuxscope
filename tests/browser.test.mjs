@@ -15,7 +15,7 @@ test("browser investigation controls, frozen sessions and demo isolation", { ski
   const kernelExamples = context.window.LinuxScopeKernelTypeExamples;
   vm.runInNewContext(await readFile(new URL("course-data.js", root), "utf8"), context);
   const lessons = context.window.LinuxScopeCourse.modules.flatMap((module) => module.lessons);
-  const assets = new Map(await Promise.all(["index.html", "app.js", "demo-data.js", "kernel-types-examples.js", "health.js", "health-catalog.js", "course-data.js", "course.js", "style.css", "favicon.svg", "InterVariable.woff2"]
+  const assets = new Map(await Promise.all(["index.html", "app.js", "terminal.js", "demo-data.js", "kernel-types-examples.js", "health.js", "health-catalog.js", "course-data.js", "course.js", "style.css", "favicon.svg", "InterVariable.woff2"]
     .map(async (file) => [file, await readFile(new URL(file, root))])));
   const server = createServer((request, response) => {
     const file = new URL(request.url, "http://local").pathname.slice(1) || "index.html";
@@ -136,6 +136,25 @@ test("browser investigation controls, frozen sessions and demo isolation", { ski
     await page.setViewportSize({ width: 1280, height: 900 });
     await page.goto(`${origin}/?demo=1&view=learn&lesson=dns-nss`);
     await page.locator("#course-lesson-title").filter({ hasText: "hostname lookup" }).waitFor();
+    await page.locator("#course-commands").getByRole("button", { name: "Prepare in terminal" }).first().click();
+    const preparedCourse = await page.locator("#terminal-preview").inputValue();
+    assert.ok(preparedCourse);
+    assert.match(await page.locator("#terminal-status").textContent(), /Static demo.*no terminal/);
+    assert.equal(await page.locator("#terminal-auth").isVisible(), false);
+    assert.equal(await page.locator("#terminal-host").textContent(), "");
+    assert.match(await page.locator("#terminal-command-context").textContent(), /Literal teaching command/);
+    await page.locator("#course-next").click();
+    assert.equal(await page.locator("#terminal-preview").inputValue(), preparedCourse, "lesson navigation must not prepare or send commands");
+    await page.setViewportSize({ width: 390, height: 844 });
+    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), "terminal must fit a mobile viewport");
+    await page.locator("#terminal-close").click();
+    await page.locator("#terminal-toggle").click();
+    assert.equal(await page.locator("#terminal-preview").inputValue(), preparedCourse);
+    assert.equal(await page.locator("#terminal-host").textContent(), "", "reopening the panel must not mount a terminal");
+    await page.locator("#terminal-close").click();
+    await page.setViewportSize({ width: 1280, height: 900 });
+    await page.goto(`${origin}/?demo=1&view=learn&lesson=dns-nss`);
+    await page.locator("#course-lesson-title").filter({ hasText: "hostname lookup" }).waitFor();
     const lessonTop = await page.locator("#course-lesson-title").evaluate((node) => node.getBoundingClientRect().top);
     assert.ok(lessonTop >= 0 && lessonTop < 180, "desktop course should open directly on the lesson, not a header");
     await page.setViewportSize({ width: 390, height: 844 });
@@ -188,6 +207,17 @@ test("browser investigation controls, frozen sessions and demo isolation", { ski
     await page.locator("#mode-badge").filter({ hasText: "LIVE" }).waitFor();
     assert.deepEqual(mutations, []);
     await page.selectOption("#pid-select", String(fixture.defaultPid));
+    await page.locator("#terminal-toggle").click();
+    await page.locator("#terminal-shortcuts").getByRole("button", { name: "FDs", exact: true }).click();
+    assert.equal(await page.locator("#terminal-preview").inputValue(), `ls -l /proc/${fixture.defaultPid}/fd`);
+    assert.match(await page.locator("#terminal-command-context").textContent(), /start \d+/);
+    await page.locator("#terminal-token").fill("masked-capability-test");
+    await page.keyboard.press("Control+k");
+    assert.equal(await page.locator("#command-dialog").isVisible(), false, "token entry must not activate the palette");
+    assert.equal(await page.locator("#terminal-token").getAttribute("type"), "password");
+    assert.deepEqual(mutations, [], "preparing commands must not call native endpoints");
+    await page.locator("#terminal-close").click();
+    assert.equal(await page.locator("#terminal-token").inputValue(), "");
     await page.locator("#traffic-start").click();
     await page.locator("#traffic-status").filter({ hasText: "running" }).waitFor();
     await page.locator("#traffic-stop").click();
@@ -195,6 +225,8 @@ test("browser investigation controls, frozen sessions and demo isolation", { ski
     const frozen = await page.locator("#traffic-report").textContent();
     const other = fixture.snapshot(null).processes.find((p) => p.pid !== fixture.defaultPid);
     await page.selectOption("#pid-select", String(other.pid));
+    assert.equal(await page.locator("#terminal-copy").isDisabled(), true);
+    assert.match(await page.locator("#terminal-command-context").textContent(), /STALE/);
     await page.locator("#refresh").click();
     await page.waitForTimeout(3200);
     assert.equal(await page.locator("#traffic-report").textContent(), frozen);
@@ -207,6 +239,9 @@ test("browser investigation controls, frozen sessions and demo isolation", { ski
     reusedPid = other.pid;
     await page.locator("#refresh").click();
     await page.locator("#process-identity").filter({ hasText: "lifetime unavailable/changed" }).waitFor();
+    await page.locator("#terminal-toggle").click();
+    assert.equal(await page.locator("#terminal-shortcuts button").count(), 0, "reused PID must not offer prepare shortcuts");
+    await page.locator("#terminal-close").click();
     const mutationCount = mutations.length;
     await page.locator('[data-view="traffic"]').first().click();
     await page.locator("#traffic-start").click();

@@ -5,12 +5,13 @@ use crate::{
 use anyhow::{Result, bail};
 use axum::{
     Json, Router,
-    extract::{Query, Request, State},
-    http::{HeaderValue, StatusCode, header},
+    extract::{Path, Query, Request, State},
+    http::{HeaderMap, HeaderValue, StatusCode, header},
     middleware::{self, Next},
     response::{Html, IntoResponse, Response},
     routing::{get, post},
 };
+use resh_web::{Authorizer, BearerAuth, Config, TerminalService};
 use serde::Deserialize;
 use std::{net::SocketAddr, path::PathBuf, sync::Arc};
 
@@ -19,6 +20,9 @@ pub struct WebOptions {
     pub storage_root: PathBuf,
     pub enable_capture: bool,
     pub enable_tracing: bool,
+    pub enable_terminal: bool,
+    pub terminal_shell: PathBuf,
+    pub terminal_cwd: Option<PathBuf>,
     pub kernel_types_source: Option<PathBuf>,
     pub kernel_types_format: kernel_types::DebugFormat,
 }
@@ -31,6 +35,77 @@ struct AppState {
     enable_capture: bool,
     enable_tracing: bool,
     kernel_types: kernel_types::Inspector,
+}
+
+struct TerminalContext {
+    auth: Arc<dyn Authorizer>,
+    host: String,
+    origin: String,
+    shell: PathBuf,
+    cwd: PathBuf,
+}
+
+async fn terminal_context(
+    State(context): State<Arc<TerminalContext>>,
+    headers: HeaderMap,
+) -> Response {
+    for (name, expected) in [
+        (header::HOST, &context.host),
+        (header::ORIGIN, &context.origin),
+    ] {
+        if headers.get_all(&name).iter().count() != 1
+            || headers.get(&name).and_then(|value| value.to_str().ok()) != Some(expected.as_str())
+        {
+            return unavailable("Terminal requires the exact startup Host and Origin.");
+        }
+    }
+    if context.auth.owner(&headers).is_none() {
+        return (StatusCode::UNAUTHORIZED, Json(serde_json::json!({
+            "error": "Enter the ephemeral terminal capability printed in the local server console."
+        }))).into_response();
+    }
+    Json(serde_json::json!({
+        "uid": unsafe { libc::geteuid() },
+        "gid": unsafe { libc::getegid() },
+        "cwd": context.cwd,
+        "shell": context.shell,
+    }))
+    .into_response()
+}
+
+async fn terminal_asset(Path(name): Path<String>) -> Response {
+    let (content_type, bytes): (&str, &[u8]) = match name.as_str() {
+        "resh-ui.js" => (
+            "text/javascript; charset=utf-8",
+            include_bytes!("../web/resh/resh-ui.js"),
+        ),
+        "resh-ui.css" => (
+            "text/css; charset=utf-8",
+            include_bytes!("../web/resh/resh-ui.css"),
+        ),
+        "ghostty-vt.wasm" => (
+            "application/wasm",
+            include_bytes!("../web/resh/ghostty-vt.wasm"),
+        ),
+        "resh-ui.js.LEGAL.txt" => (
+            "text/plain; charset=utf-8",
+            include_bytes!("../web/resh/resh-ui.js.LEGAL.txt"),
+        ),
+        "Ghostty-LICENSE" => (
+            "text/plain; charset=utf-8",
+            include_bytes!("../web/resh/Ghostty-LICENSE"),
+        ),
+        "Resh-LICENSE" => (
+            "text/plain; charset=utf-8",
+            include_bytes!("../web/resh/Resh-LICENSE"),
+        ),
+        "provenance.json" => (
+            "application/json",
+            include_bytes!("../web/resh/provenance.json"),
+        ),
+        _ => return StatusCode::NOT_FOUND.into_response(),
+    };
+    ([(header::CONTENT_TYPE, content_type)], bytes).into_response()
 }
 
 fn unavailable(message: impl Into<String>) -> Response {
@@ -425,7 +500,7 @@ async fn protect(request: Request, next: Next) -> Response {
         ("referrer-policy", "no-referrer"),
         (
             "content-security-policy",
-            "default-src 'none'; script-src 'self'; style-src 'self'; font-src 'self'; img-src 'self'; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'",
+            "default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; font-src 'self'; img-src 'self'; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'",
         ),
     ] {
         response.headers_mut().insert(
@@ -461,6 +536,15 @@ pub fn router() -> Router {
 
 fn configured_router(state: Arc<AppState>) -> Router {
     Router::new()
+        .route(
+            "/terminal.js",
+            get(|| async {
+                (
+                    [(header::CONTENT_TYPE, "text/javascript; charset=utf-8")],
+                    include_str!("../web/terminal.js"),
+                )
+            }),
+        )
         .route(
             "/",
             get(|| async { Html(include_str!("../web/index.html")) }),
@@ -629,13 +713,55 @@ pub fn run(options: WebOptions) -> Result<()> {
         .build()?
         .block_on(async {
             let listener = tokio::net::TcpListener::bind(listen).await?;
+            let address = listener.local_addr()?;
+            let (terminal, terminal_routes) = if options.enable_terminal {
+                if !options.terminal_shell.is_absolute() || !options.terminal_shell.is_file() {
+                    bail!("terminal shell must be an absolute path to an existing executable");
+                }
+                let cwd = options.terminal_cwd.unwrap_or(std::env::current_dir()?).canonicalize()?;
+                if !cwd.is_dir() {
+                    bail!("terminal cwd must be an existing directory");
+                }
+                let host = address.to_string();
+                let origin = format!("http://{host}");
+                let token = BearerAuth::generate_token();
+                let auth: Arc<dyn Authorizer> = Arc::new(BearerAuth::new(vec![(token.clone(), "linuxscope-local".into())])?);
+                let mut config = Config::local(origin.clone(), host.clone(), resh_core::Shell {
+                    program: options.terminal_shell.clone(),
+                    args: Vec::new(),
+                    cwd: cwd.clone(),
+                });
+                config.enabled = true;
+                let service = TerminalService::new(config, Arc::clone(&auth))?;
+                let context = Arc::new(TerminalContext { auth, host, origin, shell: options.terminal_shell, cwd });
+                let routes = Router::new()
+                    .route("/api/terminal/context", post(terminal_context))
+                    .with_state(context)
+                    .route("/resh/{name}", get(terminal_asset))
+                    .nest("/api/terminal", service.router());
+                eprintln!("LOCAL TERMINAL ENABLED: real shell, current user permissions; NOT read-only or sandboxed; no namespace entry.");
+                eprintln!("Terminal capability (enter explicitly in browser; valid only for this server run): {token}");
+                (Some(service), Some(routes))
+            } else {
+                (None, None)
+            };
+            let mut app = configured_router(Arc::clone(&state));
+            if let Some(routes) = terminal_routes {
+                app = app.merge(routes.layer(middleware::from_fn(protect)));
+            }
             eprintln!(
                 "LinuxScope: http://{} (loopback only; intrusive work requires explicit opt-in and Start; Ctrl-C to stop)",
-                listener.local_addr()?
+                address
             );
-            axum::serve(listener, configured_router(Arc::clone(&state)))
-                .with_graceful_shutdown(wait_for_shutdown())
-                .await?;
+            let shutdown_terminal = terminal.clone();
+            let served = axum::serve(listener, app)
+                .with_graceful_shutdown(async move {
+                    wait_for_shutdown().await;
+                    if let Some(service) = shutdown_terminal { service.shutdown().await; }
+                })
+                .await;
+            if let Some(service) = terminal { service.shutdown().await; }
+            served?;
             tokio::task::spawn_blocking(move || {
                 let capture = state.capture.poll().and_then(|view| {
                     if view.is_some() { state.capture.stop().map(|_| ()) } else { Ok(()) }

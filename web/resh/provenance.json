@@ -1,0 +1,12 @@
+{
+  "repository": "https://github.com/asancheza/resh",
+  "revision": "0b5ced2da019d30de5ddc945180ee5a12d129c91",
+  "assets": {
+    "resh-ui.js": "2727729b10a640752274b5dfd2e8be491b116648611847a4113aaaa8e78b532e",
+    "resh-ui.js.LEGAL.txt": "a98f5e984cb6b649a13503890eb24814f5f47f4bc6bc6c6a5e27f94e002404df",
+    "resh-ui.css": "e8c9d0b81e775875464ceccf894968ea160e4ef5bedd60c28c797af9f25795f4",
+    "ghostty-vt.wasm": "d6f0326f1874ad2ce9f289e3a4a0c5f3507d4cb38d8747e4b287def470a0c60a",
+    "Ghostty-LICENSE": "5eccd0eeca906db6d661b64dd05e1d4a4b2e49d37d43bbcfd2c8cce4d7832920",
+    "Resh-LICENSE": "8538d35bf6bd047909352b38f8b0a717220e4101f337688074412dc923198fec"
+  }
+}

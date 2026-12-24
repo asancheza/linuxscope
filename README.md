@@ -9,8 +9,8 @@ not a claim of feature parity with top, free, df, tcpdump, readelf or perf.
 
 The web workspace uses a compact, Linear-inspired design: persistent navigation,
 process inventory and inspector, resource relationships, dark/light themes,
-keyboard navigation and a command palette. No frontend framework or runtime
-dependencies are required.
+keyboard navigation and a command palette. No frontend framework or external
+CDN is required. The optional local terminal embeds Resh UI and Ghostty WASM.
 
 [Project homepage](https://alejandrosanchezacosta.com/linuxscope/) ·
 [Explore the interactive demo](https://alejandrosanchezacosta.com/linuxscope/demo/) ·
@@ -62,6 +62,9 @@ dependencies are required.
   Each combines a mental model, schematic diagram, scoped LinuxScope observation,
   read-only command suggestions, common mistakes and a reasoned diagnostic question.
 - Real, bounded `open` / `dup` / `fork` / `unlink` educational experiment.
+- Optional Resh local terminal: explicit startup opt-in, console capability
+  authentication and Start. Process/resource and course shortcuts prepare
+  command previews only; they never send input or execute a command.
 
 No native Aya/eBPF, full kernel-internals tracing, historical storage, automatic root-cause diagnosis,
 fleet monitoring or resource-exhaustion injection yet. This is not a replacement
@@ -104,6 +107,7 @@ cargo build --release
 ./target/release/linuxscope boot --unit example.service
 ./target/release/linuxscope web --listen 127.0.0.1:8080
 ./target/release/linuxscope web --storage-root /path/to/your/data --enable-capture --enable-tracing
+./target/release/linuxscope web --enable-terminal --terminal-shell /bin/sh --terminal-cwd /path/to/your/work
 ./target/release/linuxscope explain fd
 ./target/release/linuxscope lab list
 ./target/release/linuxscope lab run fd-relations --hold 120
@@ -117,6 +121,58 @@ and `q` or Ctrl-C to quit. Processes are ordered by PID. CPU percentages use two
 real samples, never a lifetime average or a single snapshot. CPU/thread commands
 accept sampling intervals of 50–2000ms; the web and TUI sample for 200ms.
 Web refresh is every 3 seconds; TUI every 2 seconds.
+
+### Optional local terminal
+
+The default server has no terminal endpoints or shell. Start with
+`linuxscope web --enable-terminal` to opt in. Open **Terminal** in the bottom
+bar (or **Prepare in terminal** beside a course command), enter the ephemeral
+capability printed only in the local server console into the masked field,
+then choose **Authorize terminal** and the terminal widget's **Start**.
+Authorization/mounting alone starts no process. The capability is kept only
+in page memory, never in URLs or browser storage; closing clears it. Restarting
+the server invalidates it. Do not share the console or its output. Use the exact
+numeric loopback URL printed at startup; other Host/Origin values are rejected.
+
+This is a **real shell on the server machine, as the server's current user**:
+not read-only, not a sandbox and not elevated. It does not enter the selected
+PID's mount, network, user or PID namespaces. The panel shows effective UID/GID,
+the configured shell and its initial cwd after authorization; the running shell
+may change its cwd. `--terminal-shell` must be an absolute executable path and
+`--terminal-cwd` an existing directory (default: server cwd).
+
+Shortcuts fill a separate read-only preview. Copy it, inspect the target and
+submit explicitly in the shell or the widget's command input. Preparing,
+changing lessons/PIDs, opening or reopening never sends terminal input.
+Process previews retain the observed PID/start ticks; changed or unavailable
+lifetimes disable copying until you prepare again. Manual commands are not
+atomically lifetime-guarded: a numeric PID can be reused after the last sample.
+Course commands stay literal; placeholders and shell variables are never
+rewritten to the selected process. Missing tools and permission errors remain
+normal shell errors. Close terminal ends the owned session; server shutdown
+also stops sessions. Resh bounds sessions (one per capability owner), idle
+time (5 minutes) and lifetime (30 minutes). Intentionally detached/daemonized
+descendants are not contained; this terminal does not provide OS isolation.
+
+Resh's Rust crates are pinned to an exact git revision in `Cargo.toml`.
+`web/resh/provenance.json` records that same revision and the bundled UI/WASM
+hashes. To update/reproduce assets after changing both Rust pins, use Node/npm
+and git:
+
+```sh
+node scripts/update-resh.mjs
+node scripts/update-resh.mjs --check
+cargo build --locked
+PLAYWRIGHT_MODULE=/absolute/path/to/playwright/index.mjs node --test tests/terminal-browser.test.mjs
+```
+
+The build script fetches that exact public revision into a temporary directory
+under `target/`, runs its locked npm build, and copies the bundle, stylesheet,
+WASM and license notices. Normal Rust builds use the checked-in assets and
+require no sibling checkout or Node. The optional browser check executes only
+an owned harmless `printf` command and reaps its own server/shell helpers.
+The static Pages demo does not load Resh assets, request capabilities/tickets
+or connect to a terminal; it explains native opt-in without simulating output.
 
 ### Educational web demo and GitHub Pages
 

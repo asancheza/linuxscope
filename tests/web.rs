@@ -66,6 +66,7 @@ fn serves_embedded_assets_and_rejects_foreign_browser_access() {
             for path in [
                 "/",
                 "/app.js",
+                "/terminal.js",
                 "/demo-data.js",
                 "/kernel-types-examples.js",
                 "/course-data.js",
@@ -130,6 +131,24 @@ fn serves_embedded_assets_and_rejects_foreign_browser_access() {
                 .unwrap();
             assert_eq!(response.status(), StatusCode::OK);
         });
+}
+
+#[test]
+fn terminal_is_absent_by_default_and_no_capability_is_disclosed() {
+    tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap().block_on(async {
+        for (method, path) in [("POST", "/api/terminal/context"), ("POST", "/api/terminal/tickets"), ("GET", "/api/terminal/ws")] {
+            let response = router().oneshot(Request::builder().method(method).uri(path)
+                .header("host", "127.0.0.1:8080")
+                .header("origin", "http://127.0.0.1:8080")
+                .header("content-type", "application/json")
+                .body(Body::from("{}")).unwrap()).await.unwrap();
+            assert_eq!(response.status(), StatusCode::NOT_FOUND, "{path}");
+        }
+        let response = router().oneshot(Request::builder().uri("/api/capabilities")
+            .header("host", "127.0.0.1:8080").body(Body::empty()).unwrap()).await.unwrap();
+        let body = String::from_utf8(to_bytes(response.into_body(), 10000).await.unwrap().to_vec()).unwrap();
+        assert!(!body.contains("token") && !body.contains("Bearer"));
+    });
 }
 
 #[test]

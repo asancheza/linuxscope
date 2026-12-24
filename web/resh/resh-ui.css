@@ -1,0 +1,11 @@
+.resh-terminal { color: #e1e4eb; background: #111318; padding: 12px; font: 13px system-ui, sans-serif; border: 1px solid #444854; border-radius: 8px; }
+.resh-terminal .resh-warning { color: #e7bd7a; margin: 0 0 12px; }
+.resh-terminal .resh-toolbar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-bottom: 12px; }
+.resh-terminal button, .resh-terminal input { font: inherit; color: inherit; background: #20232c; border: 1px solid #555b69; padding: 6px 10px; border-radius: 4px; }
+.resh-terminal button { cursor: pointer; }
+.resh-terminal button:disabled { opacity: .5; cursor: default; }
+.resh-terminal button:focus-visible, .resh-terminal input:focus-visible { outline: 2px solid #aebffc; outline-offset: 2px; }
+.resh-terminal .resh-screen { width: 100%; height: 320px; min-height: 100px; overflow: hidden; position: relative; }
+.resh-terminal .resh-prepare { display: flex; flex-wrap: wrap; align-items: end; gap: 8px; margin-top: 12px; }
+.resh-terminal label { flex: 1; min-width: 180px; }
+.resh-terminal input { display: block; box-sizing: border-box; width: 100%; margin-top: 4px; font-family: monospace; }
