@@ -43,6 +43,9 @@ CDN is required. The optional local terminal embeds Resh UI and Ghostty WASM.
   and stopped-session PCAP export; no tcpdump dependency or TLS decryption.
 - Timeline / Trace: explicit installed-strace syscall attachment and installed
   perf-stat counter sessions, selected TIDs, boundaries/raw evidence and limits.
+- On/off-CPU profiling in Timeline / Trace: explicitly started installed-perf
+  stack capture, weighted stack tables and interactive flamegraphs, with missing
+  symbols/stacks, lost events, bounds and incomplete scheduler intervals retained.
 - Resolver / DNS: selected-process-root NSS, hosts and resolv.conf evidence,
   kept distinct from actual syscall/packet observations; no DNS queries issued.
 - Boot → services: current-boot kernel/PID1 evidence, explicit firmware/GRUB
@@ -53,21 +56,32 @@ CDN is required. The optional local terminal embeds Resh UI and Ghostty WASM.
 - Health / Warnings in CLI and web: bounded, evidence-backed findings with
   source/time/scope/window/thresholds, severity filters, collected observations
   and explicit coverage gaps. Empty findings never certify a healthy system.
+- Explicit investigation history in Health: up to 60 in-memory samples / ten
+  minutes, pinned PID/start plus available boot/namespace identity, scoped metric
+  graphs and before/after comparisons. FD retention, memory growth, CPU quota,
+  slow-process, disk-full and failed-connection paths separate hypotheses,
+  existing Health evidence and next verification. Explicit redacted JSON export
+  never includes terminal content or capabilities.
 - Contextual concept drawers and ten guided troubleshooting families: inode
   headroom, blocks/quotas, deleted-open files, FD/OFD limits, memory pressure,
   CPU/load/quota, I/O waits, TCP states, process states and permission failures.
   Each separates observations from hypotheses and offers safe verification,
   not repair actions or failure-injection experiments.
-- Understand: a progressive English course with ten modules and 48 lessons.
+- Understand: a progressive English course with ten modules and 55 lessons.
   Each combines a mental model, schematic diagram, scoped LinuxScope observation,
   read-only command suggestions, common mistakes and a reasoned diagnostic question.
+- Five interactive schematic models (exec, faults, dup/fork, DNS and boot), plus
+  deeper locks/deadlocks, slab, NUMA/huge pages, durability, routing/MTU/retransmissions
+  and boot-failure lessons. Four fixed CLI-only disposable-container labs connect
+  actual isolated observations to Understand without injecting host failures.
 - Real, bounded `open` / `dup` / `fork` / `unlink` educational experiment.
 - Optional Resh local terminal: explicit startup opt-in, console capability
   authentication and Start. Process/resource and course shortcuts prepare
   command previews only; they never send input or execute a command.
 
-No native Aya/eBPF, full kernel-internals tracing, historical storage, automatic root-cause diagnosis,
-fleet monitoring or resource-exhaustion injection yet. This is not a replacement
+No native Aya/eBPF, full kernel-internals tracing, persistent historical database,
+automatic root-cause diagnosis, fleet monitoring or host failure injection.
+This is not a replacement
 for `strace`, `perf`, `lsof` or a production monitoring system.
 
 ## Build and run
@@ -111,6 +125,7 @@ cargo build --release
 ./target/release/linuxscope explain fd
 ./target/release/linuxscope lab list
 ./target/release/linuxscope lab run fd-relations --hold 120
+./target/release/linuxscope lab-container fd-exhaustion --allow-container --hold 5
 ```
 
 The web assets are embedded in the binary; Node.js and external CDNs are not required.
@@ -220,7 +235,7 @@ The UI theme toggle is session-local and does not store browser preferences.
 
 Open [Understand](https://alejandrosanchezacosta.com/linuxscope/demo/?view=learn)
 or press `6` in the workspace. The English course progresses through **ten
-modules and 48 lessons**, rather than a glossary of isolated definitions.
+modules and 55 lessons**, rather than a glossary of isolated definitions.
 The reader opens directly on the syllabus and lesson, with scope/safety notes
 in a compact disclosure instead of a separate introduction header.
 
@@ -230,10 +245,10 @@ in a compact disclosure instead of a separate introduction header.
 | Firmware to PID 1 | BIOS/UEFI, bootloaders/arguments, kernel startup, initramfs/root handover, namespace init, services/readiness |
 | Binaries and runtime | ELF identity, segments/sections, exec, dynamic linking, symbols/relocations/debugging, startup/mappings |
 | Tasks and communication | Processes/threads/clone, fork/exec/wait, runnable versus running, S/D waits, signals/job control, zombies/orphans/subreapers, IPC |
-| CPU and scheduling | Utilization/load, affinity/quota, contention and latency |
-| Virtual memory | Mappings/faults/COW, RSS/PSS/cache/swap, reclaim and OOM |
-| VFS and storage | FD/OFD/inode, links/unlink, blocks/inodes/quotas, writeback/I/O |
-| Networking | Socket references, TCP lifecycle, NSS/DNS, capture boundaries |
+| CPU and scheduling | Utilization/load, affinity/quota, contention/latency, lock contention and deadlock cycles |
+| Virtual memory | Mappings/faults/COW, RSS/PSS/cache/swap, reclaim/OOM, slab, NUMA and huge pages |
+| VFS and storage | FD/OFD/inode, links/unlink, blocks/inodes/quotas, writeback/I/O, journaling and durability |
+| Networking | Socket references, TCP lifecycle, NSS/DNS, capture boundaries, routing/MTU/retransmissions |
 | Isolation and access | Credentials/permissions, namespaces, cgroup hierarchy |
 | Investigation | Kernel layouts, hypothesis testing, disk-full and slow-service cases |
 
@@ -248,8 +263,10 @@ layouts, never live kernel values.
 The syllabus, previous/next controls and `lesson` URL parameter support direct
 links, for example
 [FD/OFD/inode](https://alejandrosanchezacosta.com/linuxscope/demo/?view=learn&lesson=fd-ofd-inode).
-The reader works in the static demo and on non-Linux hosts. It does not execute
-commands, grade answers, store learner progress or award a certification.
+The reader works in the static demo and on non-Linux hosts. Prediction choices
+show reasoned feedback; five schematic models require a supported prediction
+before advancing. This is not live verification or a certification. The reader
+does not execute commands or persist learner progress.
 While Understand is active, new periodic native snapshot collection is paused.
 An observation link opens the normal view and its read-only collection;
 capture, tracing, scans and native pahole still require their explicit controls.
@@ -295,6 +312,75 @@ embedded/static web share one Rust concept/case catalog. After changing it, run
 `node scripts/build-health-catalog.mjs`; `--check` verifies the generated asset.
 Cases are symptom → concept → evidence → safe verification guides, not a
 failure-injection product or substitute for observing the system.
+
+### Explicit investigation history and export
+
+In **Health / Warnings**, select an observed process and a symptom, then choose
+**Start history**. **Sample now** retains another Health measurement only when
+requested, at least one second apart; **Stop history** freezes the record.
+Navigation, periodic dashboard refresh and terminal input never add samples.
+**Load retained history** reads the server's existing record without collecting.
+One bounded session is retained in memory, not browser storage or a database;
+restart loses it. A new Start replaces a stopped history. All local clients share
+this single-user server record.
+
+PID and exact decimal start ticks pin the lifetime. PID/network namespaces and,
+where readable, boot and mount namespace identities must remain unchanged.
+Exit/reuse, namespace change or collection failure stops history and discards
+the failed sample. Unknown identities remain explicitly unknown. Measurements
+are non-atomic; Health's source limits and denied/partial coverage still apply.
+Known-local filesystem capacity calls can block, so collection is not a hard
+real-time deadline.
+
+Compare an earlier and later sample using exact source/scope/key identity.
+FD/RSS/fault/CPU/socket/PSI/cgroup/filesystem values have source/time context.
+RSS and memory sizes are bytes; faults/FDs are counts, CPU 100% is one logical
+CPU, and PSI avg10 is percent. Counter decreases are resets, not negative
+activity; missing/partial values are gaps, not zero. Rates and interval deltas
+come from Health's measured monotonic windows, never extrapolated between
+snapshots. A changed cgroup or mount scope produces separate series, not a
+cross-scope delta. Graphs and growth alone never establish a leak or cause.
+
+**Export redacted JSON** is an explicit POST and local download. The artifact
+includes numeric snapshots, context/lifetime IDs, timestamps, coverage statuses
+and generated hypotheses/verification steps. Supported errno evidence from an
+already frozen matching trace retains its historical timestamp/session reference;
+collector read errors remain distinct from application failures. No trace starts
+from history. The export omits paths, hostnames, endpoints,
+commands, environment, raw findings/coverage details, raw traces, terminal content
+and authentication tokens by construction. Review retained PID/start, boot and
+namespace identifiers before sharing. There is no automatic terminal recording,
+upload or unredacted-export switch. Demo export is labeled illustrative and
+uses a synthetic fixed-step comparison model without contacting native APIs.
+
+### Explicit on/off-CPU profiles
+
+Start the server with `--enable-tracing`, then open **Timeline / Trace** and
+explicitly start an on-CPU or off-CPU profile for the selected PID/start identity.
+Mounting the panel, changing modes or process selection never starts capture.
+The running session stays pinned; **Update profile** reads progress and **Stop**
+ends capture. Each request is bounded to 100–30,000ms, 10,000 retained samples
+and 4 MiB raw capture output; decoding is separately byte/sample bounded.
+Shutdown stops/reaps owned perf processes.
+
+On-CPU uses installed `perf record` callchains and decoded `perf script` stacks;
+width is sampled weight, not elapsed chronology or exact CPU percentage.
+Sampling is 99Hz with frame-pointer callchains capped at 64 frames; optimized
+code without frame pointers/symbols can produce incomplete stacks. The UI shows
+at most 200 stacks per category with omitted counts and category normalization.
+Off-CPU uses sched_switch/wakeup events filtered to initially selected TIDs and
+separates observed blocked time, runnable waiting and unclassified intervals.
+It requires the initial/host PID namespace: scheduler event IDs are not
+container-local PIDs. It does not enter namespaces, elevate privileges, install
+tools or enable tracefs. No wakeup/stack is replaced with an invented I/O/lock cause.
+Unresolved frames, missing stacks, lost events, truncation and incomplete
+intervals remain visible. Empty capture is not proof of no work/waiting.
+
+Native capture requires installed compatible perf, readable tracepoints for
+off-CPU, and kernel permission. Current Docker validation denied perf_event_open
+and lacked usable scheduler tracefs; successful native stack capture is therefore
+**not verified in that environment**. Parser fixtures and illustrative flamegraphs
+are separate from native results, never a fallback for denial.
 
 ### Linux vs macOS
 
@@ -347,6 +433,32 @@ The lab creates a private temporary directory and a ten-byte file, then verifies
 is touched, and no disk/memory/FD exhaustion is induced. Abrupt termination can
 leave the tiny temporary directory; the kernel closes process FDs on exit.
 
+### Disposable-container learning labs
+
+The four fixed `lab-container` families are `fd-exhaustion`, `zombies`,
+`deleted-open` and `cpu-throttling`. Understand links offer copy/prepare-only
+commands and interpretation checks; no HTTP lab endpoint exists. Install/configure
+Docker with a Linux engine yourself and provide a trusted local Python image.
+The default is `python:3.12-alpine`; if absent, the command fails with setup
+guidance instead of pulling:
+
+```sh
+# Optional prerequisite, run explicitly by you:
+docker pull python:3.12-alpine
+linuxscope lab-container fd-exhaustion --allow-container --hold 5
+linuxscope lab-container deleted-open --allow-container --hold 5
+```
+
+`LINUXSCOPE_LAB_IMAGE` selects a trusted already-present image with `python3`.
+The runner uses a fixed script/entrypoint and a disposable container with no host
+mounts, no network, dropped capabilities, read-only root, private bounded tmpfs,
+PID/memory/CPU limits and a low container-only FD limit. Hold is 0–20 seconds.
+Only owned resources are manipulated; observations and recovery are checked
+inside that container, and exact-ID cleanup is attempted on completion/error.
+These labs do not exhaust the real host, fill host disks, modify host limits,
+record a terminal or claim production diagnosis. Docker itself is privileged
+infrastructure; use it only on a trusted learning machine.
+
 ## Interpret observations correctly
 
 > A file descriptor belongs to a process's descriptor table, an open file
@@ -362,7 +474,8 @@ FD flags include descriptor-specific close-on-exec as exposed by Linux fdinfo.
 
 Collection is best-effort and non-atomic: processes exit, descriptors change,
 and inodes/PIDs can be reused. Selected PIDs are checked for reuse during a sample
-using start ticks. No cross-sample process lifetime identity is promised.
+using start ticks. Explicit investigation history additionally pins cross-sample
+lifetime/available boot and namespace identities; ordinary snapshots are independent.
 Permission failures are surfaced as warnings, not zero counts; process details
 can fail independently. Use the same user as the target process where possible.
 Do not run the web server as root to bypass restrictions.
@@ -370,7 +483,7 @@ Do not run the web server as root to bypass restrictions.
 Socket correlation reads the selected process's network namespace tables.
 Sockets from other namespaces or protocols may not be resolvable; warnings identify
 these gaps. The graph does not claim to reconstruct kernel reference counts.
-JSON encodes device/inode/mount identities and FD offsets as decimal strings
+JSON encodes process start ticks, device/inode/mount identities and FD offsets as decimal strings
 (or `null`) so browser clients do not lose 64-bit precision.
 Anonymous inode targets are kept separate per FD in the graph: different anonymous
 kernel objects can expose the same device/inode pair.
@@ -631,7 +744,7 @@ must be explicit.
 cargo fmt --check
 cargo clippy --all-targets -- -D warnings
 cargo test
-node --test tests/pages.test.mjs
+node --test tests/pages.test.mjs tests/course.test.mjs tests/learning.test.mjs tests/investigation.test.mjs
 ```
 
 Linux tests include actual duplicate/unlinked file and listening-socket collection.
@@ -641,6 +754,11 @@ Optional Chromium interaction checks use an externally installed Playwright:
 `PLAYWRIGHT_MODULE=/absolute/path/to/playwright/index.mjs node --test tests/browser.test.mjs`.
 Include `tests/health-browser.test.mjs` for severity/coverage, all-ten concept/case
 links, keyboard/mobile behavior and stale selected-process response checks.
+Include `tests/investigation.test.mjs`, `tests/learning-browser.test.mjs` and
+`tests/terminal-browser.test.mjs` for history/comparison/redacted download,
+prediction-gated models, prepare-only labs and authenticated terminal isolation.
+`PLAYWRIGHT_MODULE=/absolute/path/to/playwright/index.mjs node tests/profiling-ui.mjs`
+checks explicit profile initiation, native denial rendering and fixture flamegraphs.
 These verify frontend behavior with explicit fixtures, not native collector correctness.
 
 An optional Docker stage checks real CLI/HTTP integration using only its own
@@ -655,6 +773,18 @@ docker run --rm --network none --cap-add NET_RAW --cap-add SYS_PTRACE \
 
 The focused read-only health integration needs no extra capabilities:
 `docker run --rm --network none --entrypoint python3 linuxscope:integration-check tests/health_native.py`.
+
+History integration checks real held-FD/RSS growth and a finite cgroup CPU quota:
+`docker run --rm --network none --cpus 0.5 --memory 512m --entrypoint python3 linuxscope:integration-check tests/investigation_native.py`.
+Profiler lifecycle checks use the current binary explicitly:
+`docker run --rm --network none --entrypoint python3 linuxscope:integration-check tests/profiling_native.py /src/target/release/linuxscope`.
+Successful capture remains permission-dependent; exact native denial/unsupported
+results are tested separately from decoded fixture stacks, never treated as measurements.
+With a configured Linux Docker engine and trusted pre-existing Python image,
+`LINUXSCOPE_NATIVE_LABS=1 LINUXSCOPE_LAB_IMAGE=your-local-image node --test tests/container-labs.test.mjs`
+checks real isolation/threshold/recovery/cleanup. Optional
+`LINUXSCOPE_LAB_NO_PYTHON_IMAGE` and `LINUXSCOPE_LAB_VOLUME_IMAGE` enable the
+missing-entrypoint cleanup and declared-volume rejection cases using your existing images.
 
 The extra tools/capabilities apply only to this owned-target test stage, not the
 default runtime image or a recommendation to elevate the web server.
@@ -683,12 +813,14 @@ The following are planned, **not implemented in v0.1**:
 
 - Scheduler/run-queue latency and CPU topology/NUMA, beyond implemented
   CPU/thread counters and Health's bounded node-quota/throttling/PSI evidence.
-- Allocation stacks and temporal memory comparisons.
+- Allocation stacks and memory history beyond the implemented bounded
+  RSS/fault/pressure comparisons.
 - Per-file storage I/O attribution and filesystem/device graph relationships.
 - Interface throughput/errors/drops and TCP retransmission/queue evidence.
 - ELF symbol browsing, disassembly, DWARF and runtime mapping correlation, beyond
   the implemented static headers/segments/sections and symbol-table counts.
-- Native Aya eBPF instrumentation, profiling beyond perf-stat, and bpftrace adapters.
+- Native Aya eBPF instrumentation and bpftrace adapters, beyond the implemented
+  permission-gated perf on/off-CPU stack profiling.
 - Deeper workload-specific diagnosis beyond Health's conservative findings,
   explicit missing evidence and safe next investigation steps.
 - User-to-kernel evidence navigation: PID/TID to syscall, VFS/socket and traced

@@ -451,3 +451,14 @@ dialog::backdrop { background: #00000066; backdrop-filter: blur(3px); }
 .investigation-path button { border: 1px solid var(--line); background: var(--panel); border-radius: 6px; padding: 6px 9px; }
 .investigation-path strong { color: var(--text); }
 .boot-stages { display: grid; grid-template-columns: repeat(auto-fit, minmax(230px, 1fr)); gap: 12px; }
+.investigation-panel { padding: 18px; margin-bottom: 20px; min-width: 0; }
+.investigation-panel h2 { font-size: 18px; margin: 0 0 10px; }
+.investigation-controls { display: flex; flex-wrap: wrap; gap: 10px; margin: 14px 0; align-items: center; }
+.investigation-controls label { display: flex; flex-direction: column; gap: 5px; min-width: 0; max-width: 100%; }
+.investigation-controls select { max-width: 100%; min-width: 0; }
+.investigation-panel svg { width: 100%; max-height: 160px; color: var(--accent); }
+.investigation-panel svg line { stroke: currentColor; stroke-width: 2; }
+.investigation-panel svg circle { fill: currentColor; }
+.investigation-hypothesis { border-top: 1px solid var(--line); padding: 12px 0; }
+.investigation-panel td { white-space: normal; overflow-wrap: anywhere; min-width: 90px; }
+.investigation-panel #investigation-status { overflow-wrap: anywhere; }

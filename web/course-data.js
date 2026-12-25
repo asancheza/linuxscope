@@ -4,7 +4,7 @@
 window.LinuxScopeCourse = {
   title: "Linux internals: from mental models to evidence",
   introduction: "Follow a machine from firmware and kernel startup to PID 1, an ELF executable and a running workload. Learn how tasks, scheduling, memory, files, networking and isolation interact, then investigate symptoms without confusing a measurement with its explanation.",
-  safety: "Commands are reading suggestions, never executed by this course. $$ means your current shell; replace PID, TID, FD, PATH and MOUNT only with authorized targets. Tools may be absent or access denied. Even read-only inspection can have overhead or block on a remote filesystem; keep the scope small. Opening an evidence view can collect read-only observations, but capture, tracing, scans and native pahole inspection still require their explicit controls. Previously started capture/trace sessions can continue until their own stop or limit; opening the course does not stop them. The public demo is illustrative or recorded, never your machine.",
+  safety: "Ordinary inspection commands are reading suggestions; separate disposable-container lab commands create bounded workloads only after your explicit CLI opt-in. No command is executed by this course. $$ means your current shell; replace PID, TID, FD, PATH and MOUNT only with authorized targets. Tools may be absent or access denied. Even read-only inspection can have overhead or block on a remote filesystem; keep the scope small. Opening an evidence view can collect read-only observations, but capture, tracing, scans and native pahole inspection still require their explicit controls. Previously started capture/trace sessions can continue until their own stop or limit; opening the course does not stop them. The public demo is illustrative or recorded, never your machine.",
   modules: [
     {
       id: "foundations", title: "1. User space and the kernel",
@@ -913,3 +913,192 @@ window.LinuxScopeCourse = {
     },
   ],
 };
+
+// Additional exercises retain the existing module order and stable lesson deep links.
+(() => {
+  const catalog = window.LinuxScopeCourse;
+  const lessons = new Map(catalog.modules.flatMap((module) => module.lessons.map((lesson) => [lesson.id, lesson])));
+  for (const [id, model] of [
+    ["exec-image-replacement", "exec"], ["virtual-memory", "faults"],
+    ["fd-ofd-inode", "dup-fork"], ["dns-nss", "dns"], ["initramfs-root-transition", "boot"],
+  ]) lessons.get(id).interactiveModel = model;
+
+  catalog.labs = {
+    "fd-exhaustion": {
+      title: "Reach EMFILE, then release only your own descriptors",
+      predict: "With RLIMIT_NOFILE=64, can another open succeed after the process has allocated FD 63?",
+      scope: "The fixed workload opens /dev/null only inside its non-root container, never files in a selected host process.",
+      steps: ["Run explicitly in your own terminal. Save the printed exact container ID and namespace-local workload PID.",
+        "Observe actual EMFILE, soft_limit=64 and highest_fd=63. During the hold, docker top on that exact ID shows engine-scoped tasks; no read-only API executes this lab.",
+        "After release, require recovered/open_succeeded=true and complete. A failed workload reports failed and exits nonzero. Verify the exact container ID no longer exists."],
+      check: { prompt: "The lab reports EMFILE, then opening succeeds after its descriptors close. Which interpretation is supported?",
+        choices: ["The filesystem ran out of inodes", "This process exhausted allocatable descriptor numbers and recovered"],
+        correct: 1, reason: "The real failure is per-process EMFILE. The controlled close/open recovery tests that mechanism; it does not demonstrate host-wide ENFILE." },
+    },
+    zombies: {
+      title: "Observe an exited child before and after waitpid",
+      predict: "Will an exited but unreaped child still execute user code during the hold?",
+      scope: "One child exits with status 23 in the disposable PID namespace. The parent waits after the bounded observation interval; container init handles orphans.",
+      steps: ["Run the fixed lab and observe zombie/state=Z with its namespace-local child and parent PIDs.",
+        "During the hold, inspect only the exact printed container ID. If comparing with docker top, do not confuse engine PIDs with container-local PIDs.",
+        "Require recovered/wait_exit_status=23 and proc_entry_exists=false. Reaping removes the child's retained status; sending stronger signals is not the recovery mechanism."],
+      check: { prompt: "A Z child disappears after waitpid returns 23. What did the parent reclaim?",
+        choices: ["Retained child exit status and task bookkeeping", "A busy worker's ongoing CPU loop"],
+        correct: 0, reason: "A zombie has already exited. The parent reaps wait status; it does not stop running user instructions in the child." },
+    },
+    "deleted-open": {
+      title: "Unlink a temporary file while retaining its open reference",
+      predict: "Will reading from the existing FD still work after the only pathname is removed?",
+      scope: "A 1 MiB file is created only on the container's size-limited /tmp tmpfs. No host bind mounts or production log rotation are involved.",
+      steps: ["Observe deleted-open/nlink=0, path_exists=false and read_after_unlink=L, plus actual size and allocated-block evidence.",
+        "During the hold, use only the exact container ID to inspect its namespace-local FD. Its /tmp is not the host filesystem.",
+        "Require recovered/descriptor_closed=true, followed by complete and container removal. Do not extrapolate the tmpfs object's size into unique reclaimable host-disk bytes."],
+      check: { prompt: "The path is absent, nlink is zero, and an existing FD reads L. What keeps this object accessible?",
+        choices: ["The deleted pathname is secretly restored", "The open reference outlives the directory entry"],
+        correct: 1, reason: "unlink removes a name. Closing this reference is observed separately; other references and filesystem policy affect general reclamation." },
+    },
+    "cpu-throttling": {
+      title: "Measure CPU-bandwidth throttling over an actual busy interval",
+      predict: "Can a runnable task receive much less than one CPU despite a broad allowed CPU set?",
+      scope: "One bounded arithmetic loop runs under 0.25 CPU, 64 MiB memory and 32 tasks. No host scheduler policy is changed.",
+      steps: ["Observe actual cgroup-v2 cpu.max quota/period and before/after cpu.stat interval deltas. Unsupported controllers fail explicitly.",
+        "The three-second busy interval must produce positive nr_throttled and throttled_usec deltas and process CPU/wall below 0.55; these are measured, not invented live values.",
+        "The busy loop stops before the hold. Verify complete and removal of the exact container. Stopping the loop does not change the quota or diagnose every request's latency."],
+      check: { prompt: "The interval has positive throttled_usec and low CPU/wall under a 0.25-CPU quota. What is established?",
+        choices: ["This container's CPU bandwidth was throttled in that interval", "Every host slowdown was caused by this quota"],
+        correct: 0, reason: "Quota, actual throttling delta and controlled workload are aligned. They are not attribution to arbitrary requests or other workloads." },
+    },
+  };
+  for (const id of ["syscalls-errors", "fd-ofd-inode"]) lessons.get(id).labs = ["fd-exhaustion"];
+  for (const id of ["states-signals", "zombies-orphans-reaping"]) lessons.get(id).labs = ["zombies"];
+  lessons.get("paths-unlink").labs = ["deleted-open"];
+  lessons.get("affinity-quota").labs = ["cpu-throttling"];
+
+  function add(moduleId, lesson, reference) {
+    const module = catalog.modules.find((entry) => entry.id === moduleId);
+    module.lessons.push(lesson);
+    if (reference) module.references.push(reference);
+  }
+
+  add("scheduling", {
+    id: "locks-contention", title: "Locks: ownership, waiting and the critical section",
+    outcome: "Separate a contended synchronization wait from CPU execution and identify the next useful evidence.",
+    model: [
+      "A mutex protects an invariant by permitting one owner through a critical section. A waiter can sleep rather than consume a CPU. A futex is a Linux mechanism often used beneath user-space synchronization; an uncontended user-space lock need not issue any syscall. A futex wait address alone does not identify the source-level lock owner or protected object.",
+      "Spinlocks instead busy-wait and have context-specific restrictions; spinning is not a generic remedy for a slow mutex. Critical-section duration, scheduler availability, priority interactions and work performed while holding a lock all affect latency. More workers can lengthen queues even while host-average CPU remains low.",
+      "Exercise: draw owner A, waiters B/C and the protected queue. Compare a long futex wait with the owner's progress in the same interval. Predict whether moving slow I/O outside the critical section could reduce waiting, then list the invariants a real implementation must preserve. This is a reasoning exercise, not a recommendation to change an unknown application's locking.",
+    ],
+    diagram: "A: acquire -> update invariant -> release\nB: wait -----------------------> acquire\nC: wait --------------------------------> acquire\n\nwall wait != waiter CPU time; ownership needs separate evidence",
+    observe: { view: "threads", steps: ["Compare per-thread state, interval CPU and wait-channel coverage.", "Use explicitly authorized tracing only if futex elapsed time can distinguish the hypothesis; preserve owner/stack coverage gaps."], limit: "No lock-owner graph or complete application stack is captured by this lesson. A wait channel is not source-level ownership." },
+    commands: [{ text: "ps -L -p $$ -o pid,tid,stat,wchan:24,comm", note: "Read your shell's tasks; replace $$ only with an authorized application PID." },
+      { text: "cat /proc/$$/schedstat", note: "Cumulative scheduler accounting can be unavailable; it is not a lock profile." }],
+    pitfalls: ["A sleeping thread need not be unhealthy.", "Do not replace a mutex with a spinlock or add workers solely from a context-switch count."],
+    question: { prompt: "Three workers wait in futex while one owner is blocked on storage. Does idle host CPU rule out lock-induced latency?", answer: "No. The owner can hold a lock across a blocked operation, preventing the waiters from progressing without consuming their CPU. Establish actual ownership and matching timing with authorized stacks or application instrumentation; a futex event alone does not prove that relationship." },
+    check: { prompt: "A futex wait is observed, but no owner or stack is known. Which next claim is valid?", choices: ["The exact mutex and owner are proven", "Synchronization waiting is a hypothesis; ownership remains unknown"], correct: 1, reason: "A futex syscall is evidence about an operation, not a source-level lock graph. Correlate scoped application/stack evidence before claiming causality." },
+  }, { label: "futex synchronization", url: "https://man7.org/linux/man-pages/man2/futex.2.html" });
+
+  add("scheduling", {
+    id: "deadlocks-lock-order", title: "Deadlocks: construct the wait cycle before diagnosing",
+    outcome: "Build a wait-for graph and distinguish a cycle from slow but eventual progress.",
+    model: [
+      "In a lock-order deadlock, A owns X and waits for Y while B owns Y and waits for X. The cycle, exclusive ownership and inability to break the wait create the failure. A long wait alone is not a demonstrated deadlock: the owner might be slow, preempted, waiting for I/O or able to release normally.",
+      "A consistent global acquisition order can prevent this particular cycle, provided every relevant path follows it. Timed waits, cancellation and error paths need correct release semantics; adding a timeout without restoring invariants can turn a hang into corruption. Self-deadlock, lock upgrade and callbacks under a held lock are other designs to inspect.",
+      "Exercise: trace A acquire X, B acquire Y, A request Y, B request X. Redraw B acquiring X first instead. State which thread waits and why the reordered example has no circular wait. Do not freeze or signal a real host process to create the demonstration.",
+    ],
+    diagram: "A owns X; A waits Y -> B\nB owns Y; B waits X -> A\n\nA -> B -> A : modeled wait-for cycle\nsame lock order X then Y: removes this cycle",
+    observe: { view: "threads", steps: ["Look for lack of progress across repeated scoped observations, not just a sleeping state.", "Record that application lock ownership/stacks are required to prove the cycle."], limit: "Thread snapshots cannot prove a full wait-for cycle or that all timeout/cancellation paths are absent." },
+    commands: [{ text: "ps -L -p $$ -o pid,tid,stat,wchan:24,comm", note: "Read task state only; the schematic cycle is not injected into your process." },
+      { text: "grep -E 'context_switches' /proc/$$/status", note: "Counters alone neither prove nor disprove a deadlock." }],
+    pitfalls: ["Do not label every persistent sleep a deadlock.", "Killing a task is not a safe lock-recovery design or proof of the cycle."],
+    question: { prompt: "A holds X waiting for Y; B holds Y waiting for X, and neither has a timeout/release path. Which intervention prevents this modeled cause?", answer: "Require all paths to acquire X before Y, preserving invariants and release on errors. In the reordered schedule B waits for X without holding Y, so A can acquire Y and finish. A production change requires verified ownership and coverage of every acquisition path; it is not automatically justified by a thread snapshot." },
+    check: { prompt: "B waits for X without holding Y; A owns X and can acquire Y. Is there still this circular wait?", choices: ["No; the modeled X/Y cycle is broken", "Yes; any waiting is deadlock"], correct: 0, reason: "Waiting is not sufficient. The cycle requires B to hold a resource that A cannot otherwise obtain." },
+  });
+
+  add("memory", {
+    id: "slab-kernel-objects", title: "Slab: kernel object caches are not process heaps",
+    outcome: "Interpret kernel object-cache growth without attributing it to one application's malloc.",
+    model: [
+      "Kernel allocators use slab-style caches for frequently created objects such as dentries, inodes and networking structures. Object-cache capacity and active objects are different counts. A cache can retain capacity for reuse after objects cease being active; high slab memory is not by itself an unrecoverable leak.",
+      "SReclaimable and SUnreclaim in meminfo describe kernel accounting categories, not promises that every byte can be reclaimed instantly or exact ownership by one PID. Filesystem walks can populate metadata caches. Permission to read detailed slabinfo differs by environment, and collector-visible meminfo may cover the shared kernel rather than one container.",
+      "Exercise: compare two same-scope samples before/after an authorized workload already running. Separate active-object growth from cache capacity, reclaim pressure and changed workload. Decide what evidence would distinguish useful caching from retained objects. Do not drop host caches or allocate to exhaustion.",
+    ],
+    diagram: "kernel cache -> slabs -> reusable object slots\n                         + active objects\n                         + free cached slots\n\nprocess heap allocation != all kernel object accounting",
+    observe: { view: "memory", steps: ["Compare kernel memory categories and MemAvailable with their explicit scope.", "Keep missing detailed object-cache attribution unknown; compare intervals rather than one large total."], limit: "LinuxScope does not identify slab allocation stacks, all cache objects or per-PID kernel-object ownership." },
+    commands: [{ text: "grep -E '^(Slab|SReclaimable|SUnreclaim|MemAvailable):' /proc/meminfo", note: "Counters overlap with broader categories; do not add all totals as disjoint ownership." },
+      { text: "head -n 8 /proc/slabinfo", note: "Often restricted to privileged readers. Access denial is a coverage limitation, not zero objects." }],
+    pitfalls: ["Large reusable capacity is not proof of active-object leakage.", "Never use drop_caches as an automatic diagnostic action."],
+    question: { prompt: "Slab grows after metadata-heavy work while active counts later fall and reusable capacity remains. Is a process heap leak established?", answer: "No. Kernel metadata caching can retain reusable slots independently of user-space malloc. Check same-scope active objects, cache capacity, reclaimability and pressure over time. Allocation/retention attribution needs more specific evidence." },
+    check: { prompt: "Detailed slabinfo is denied. Which result should be reported?", choices: ["No slab objects exist", "Object-level evidence is unavailable; exposed aggregate counters have their own scope"], correct: 1, reason: "Missing data must not become zero or a fabricated cache breakdown." },
+  }, { label: "Kernel slab allocator", url: "https://docs.kernel.org/mm/slub.html" });
+
+  add("memory", {
+    id: "numa-huge-pages", title: "NUMA locality and huge-page tradeoffs",
+    outcome: "Distinguish placement, translation efficiency and allocation pressure.",
+    model: [
+      "NUMA nodes can have different memory-access costs from a given CPU. CPU affinity does not alone establish memory placement: first touch, memory policy, migration and allocator behavior matter. Remote placement is a performance hypothesis requiring matching CPU/node and latency evidence, not a diagnosis from RSS.",
+      "Huge pages reduce the number of page-table entries and can improve TLB coverage, but allocation/compaction and wasted capacity can introduce costs. Transparent huge pages, explicit hugetlb mappings and the base page size are different mechanisms. THP policy does not guarantee that every eligible mapping actually uses huge pages.",
+      "Exercise: a worker moves to another node but keeps previously touched memory. Predict a possible locality cost, then inspect permitted numa_maps and smaps fields. In a second scenario, a large virtual mapping has AnonHugePages=0: state why enabled THP is not evidence of actual huge-page backing. Never change global THP/NUMA policy from this course.",
+    ],
+    diagram: "CPU on node A -> local memory A / remote memory B\nplacement: first touch + policy + migration\n\nbase pages / THP / explicit hugetlb\ntranslation benefit != guaranteed latency benefit",
+    observe: { view: "memory", steps: ["Compare process mapping/residency evidence with thread CPU affinity.", "Use additional permitted NUMA/huge-page reads and record that policy is not actual placement."], limit: "No live physical addresses, complete NUMA latency profile or per-access remote-memory trace is collected." },
+    commands: [{ text: "head -n 8 /proc/$$/numa_maps", note: "Node counts and policy are observations that may change; unavailable access remains unknown." },
+      { text: "grep -E '^(AnonHugePages|KernelPageSize|MMUPageSize):' /proc/$$/smaps", note: "Mapping-specific data can be expensive or restricted. Keep the process scope small." },
+      { text: "cat /sys/kernel/mm/transparent_hugepage/enabled", note: "Read policy only, never write it. The interface can be absent." }],
+    pitfalls: ["Enabled THP does not prove huge-page backing for every mapping.", "Do not pin CPUs, migrate pages or change global policy based on one counter."],
+    question: { prompt: "A service has high RSS and runs across two NUMA nodes. Is remote-memory latency proven?", answer: "No. Establish actual CPU/node execution, memory placement and matched performance evidence. RSS says residency, not distance or access cost. Huge-page backing and compaction can introduce separate effects; do not collapse them into a single NUMA diagnosis." },
+    check: { prompt: "THP policy is enabled but AnonHugePages is zero for the selected mapping. Which is supported?", choices: ["Policy does not guarantee this mapping's huge-page backing", "All memory must secretly use huge pages"], correct: 0, reason: "Policy, eligibility and actual backing are distinct; inspect mapping-specific evidence without assuming a universal page size." },
+  }, { label: "Transparent huge pages", url: "https://docs.kernel.org/admin-guide/mm/transhuge.html" });
+
+  add("vfs-storage", {
+    id: "journaling-durability", title: "Journaling, fsync and crash durability",
+    outcome: "Separate accepted writes, filesystem consistency and application recovery guarantees.",
+    model: [
+      "A successful write can place data in the page cache without establishing persistence after power loss. Filesystem journaling helps recover selected consistency properties, often by ordering/logging metadata; modes and filesystems differ. A journal is not a universal transaction spanning every application file, nor a substitute for the application's durability protocol.",
+      "fsync on a file requests persistence of its data and relevant metadata, subject to filesystem/device guarantees and failures. Persisting a new directory entry can require syncing the containing directory separately. rename can provide atomic name replacement without alone proving that all data and names survive a crash. Storage controllers, remote filesystems and error reporting add boundaries.",
+      "Exercise: compare two paper traces: write new file -> close -> rename, versus write -> fsync file -> rename -> fsync directory, checking every result. Predict which steps express the intended durability contract and which intermediate recoveries remain application-defined. No host crash, disk fill or journal corruption is induced.",
+    ],
+    diagram: "write -> cached dirty data -> writeback / device\nfsync(file) -> requested file persistence\nrename -> atomic name transition (not universal durability)\nfsync(directory) -> requested name persistence\n\njournal consistency != complete application transaction",
+    observe: { view: "disk", steps: ["Compare process I/O rates with filesystem/mount context.", "Treat counters as activity evidence, not proof of a crash-safe commit."], limit: "The dashboard does not simulate power loss, inspect journal transactions or certify storage-device persistence guarantees." },
+    commands: [{ text: "head -n 8 /proc/$$/mountinfo", note: "Identify the filesystem and mount context before applying filesystem-specific durability rules." },
+      { text: "cat /proc/$$/io", note: "I/O accounting is not a ledger of successful fsync or stable-storage commits." }],
+    pitfalls: ["Close and rename success alone do not establish every crash-durability property.", "Do not reboot, corrupt journals or drop caches to test an unknown service."],
+    question: { prompt: "A service writes a new configuration and atomically renames it, but does not sync the file or directory. Is journaled storage enough to promise the new contents after power loss?", answer: "No. Atomic replacement and filesystem recoverability are different from a complete durability protocol. Define required recovered states, use appropriate file/directory persistence steps with error handling, and verify filesystem/device semantics through an approved dedicated test—not by crashing the host." },
+    check: { prompt: "rename succeeds. Which claim follows without further evidence?", choices: ["All bytes and directory entries are durable after power loss", "The requested namespace operation succeeded; durability still needs its contract"], correct: 1, reason: "Atomic namespace behavior is not a universal durability guarantee. Journaling mode and fsync/error/device semantics remain material." },
+  }, { label: "fsync and directory persistence", url: "https://man7.org/linux/man-pages/man2/fsync.2.html" });
+
+  add("network", {
+    id: "routing-mtu-retransmissions", title: "Routes, MTU and TCP retransmission hypotheses",
+    outcome: "Distinguish local route selection from end-to-end delivery and loss.",
+    model: [
+      "Routing selects a path using namespace-local routes, source/destination policy and interfaces; a connected socket does not prove every later packet can traverse it. Interface MTU limits link-layer payload at that hop, while path MTU concerns the smallest relevant constraint along the path. TCP MSS, IP headers, tunnels and offloads affect what captured sizes mean.",
+      "A small exchange can work while larger transfers stall if path-MTU feedback is blocked or a tunnel lowers effective MTU. That is a hypothesis, not proof from a single retransmission. TCP retransmits when delivery/acknowledgment expectations are not met; causes include loss, reordering, peer delay and observational gaps. Local route presence does not establish remote reachability.",
+      "Exercise: label a 1500-byte interface, a tunnel with lower effective MTU and a remote endpoint. Compare a small successful request with a stalled large transfer. Predict what scoped route/interface information, TCP retransmission deltas and authorized packet evidence would distinguish path-MTU trouble from a slow peer. The course performs no probes or network-policy changes.",
+    ],
+    diagram: "socket -> namespace route/policy -> interface MTU\n                              -> tunnel/path constraint -> peer\n\nsmall success + large stall -> investigate, not automatic MTU verdict\nretransmission -> delivery uncertainty, not unique loss location",
+    observe: { view: "traffic", steps: ["Read explicit capture scope and timestamps before interpreting packet sizes.", "Compare with socket/TCP evidence and namespace-local route configuration; start no capture merely by reading."], limit: "No route probing, complete path-MTU discovery, stream reassembly or unique retransmission cause is provided." },
+    commands: [{ text: "cat /proc/$$/net/route", note: "Read visible IPv4 route configuration; policy routing and IPv6 need additional tooling/evidence." },
+      { text: "ss -ti", note: "Read TCP diagnostic fields in this namespace; interval changes and kernel/tool support matter." },
+      { text: "cat /sys/class/net/lo/mtu", note: "Loopback MTU is an example interface read, not the remote path MTU." }],
+    pitfalls: ["Retransmission is not automatically a firewall or DNS failure.", "Offloaded captures can show sizes that do not represent a single on-wire frame."],
+    question: { prompt: "Small requests succeed but large transfers stall and TCP retransmissions rise. Is reducing MTU justified automatically?", answer: "No. Preserve the correct namespace, route/tunnel/interface evidence and matching packet/ACK timing. Test whether path-MTU feedback or a size threshold explains the failure versus congestion, peer delay or capture gaps. Any MTU change needs explicit approval and a controlled workload, not a dashboard guess." },
+    check: { prompt: "A route exists and TCP retransmits. Which is supported?", choices: ["The remote firewall is proven broken", "Local route configuration exists; end-to-end cause remains unresolved"], correct: 1, reason: "Routes and retransmissions constrain the investigation but do not uniquely locate loss or prove peer behavior." },
+  }, { label: "Path MTU discovery", url: "https://www.rfc-editor.org/rfc/rfc1191" });
+
+  add("boot", {
+    id: "boot-failure-triage", title: "Boot failures: locate the first broken boundary",
+    outcome: "Choose stage-specific evidence without modifying the boot path.",
+    model: [
+      "A failure before kernel entry, a kernel panic, an early-root discovery failure and a failed systemd unit are different boundaries. Evidence must come from the failing boot: a healthy current kernel's counters do not reconstruct another boot's loader or initramfs. Preserve console/log timestamps and image/configuration provenance before planning a change.",
+      "At a missing-root failure, compare the selected root identifier, early driver/filesystem availability and early-init discovery output. At final-service failure, distinguish dependency ordering, start errors and actual readiness: a process being active does not guarantee its application endpoint is ready. A failed dependent unit can be a consequence rather than the first cause.",
+      "Exercise: put three reports in stage order: no kernel console, initramfs cannot find root, final init shows failed service. For each, identify a useful preserved artifact and a claim that the current Boot view cannot prove. Use a schematic path instead of rebooting or deliberately breaking a host.",
+    ],
+    diagram: "loader selection -> kernel entry -> early root -> final init -> service readiness\nfailure evidence must match the first broken boundary\n\ncurrent working boot != recording of a previous failed boot",
+    observe: { view: "boot", steps: ["Read current-boot identity and retrospective coverage gaps.", "For a selected unit, distinguish observed state/timestamps from the unobserved loader/early-root history."], limit: "LinuxScope does not record firmware screens, rescue another machine or recover unavailable previous-boot logs." },
+    commands: [{ text: "cat /proc/cmdline", note: "Read current boot arguments; preserve sensitive details locally and do not edit them." },
+      { text: "systemctl --no-pager show ssh.service -p ActiveState -p SubState -p Result", note: "Example unit read only. Unit/systemd can be absent; choose a real authorized unit." }],
+    pitfalls: ["Do not reboot, edit boot arguments or rebuild initramfs as an automatic diagnostic response.", "The latest failed dependent unit is not necessarily the earliest root cause."],
+    question: { prompt: "A previous boot stopped in initramfs; the current Boot view shows a healthy ssh service. Does that disprove the previous root-discovery failure?", answer: "No. Current service state belongs to a different successfully reached stage and perhaps another boot. Recover preserved failing-boot console/log evidence and compare the exact image, root identifier and early userspace dependencies. Report missing retrospective evidence explicitly." },
+    interactiveModel: "boot",
+    check: { prompt: "Which artifact is strongest for a reported initramfs missing-root failure?", choices: ["Preserved console output and exact failing boot image/arguments", "A current unrelated service's CPU count"], correct: 0, reason: "Stage, boot identity and chronology must align. Current later-stage success cannot reconstruct earlier failures." },
+  });
+})();

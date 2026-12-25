@@ -425,6 +425,22 @@ fn errno_finding(e: &Evidence, errno: &str, historical: bool) -> Option<Finding>
             "permissions",
             "Observed EROFS indicates an operation rejected on a read-only filesystem. Intentional read-only mounts are not automatically broken; investigate only this actual failed operation.",
         ),
+        "ECONNREFUSED" => (
+            "tcp",
+            "Observed ECONNREFUSED indicates this connection operation was refused. A missing listener, rejection policy or another network response requires separate evidence; this does not identify the refusing component.",
+        ),
+        "ETIMEDOUT" => (
+            "tcp",
+            "Observed ETIMEDOUT indicates this operation timed out. Packet loss, remote delay and application/kernel timeout policy are hypotheses, not proven causes.",
+        ),
+        "ENETUNREACH" | "EHOSTUNREACH" => (
+            "tcp",
+            "Observed reachability error requires route and network-namespace verification at the operation time. It does not prove DNS failure or identify a failed router.",
+        ),
+        "EADDRNOTAVAIL" => (
+            "tcp",
+            "Observed EADDRNOTAVAIL means the requested local address was unavailable for this operation. Bind address, namespace and ephemeral-port accounting require distinct checks; port exhaustion is not established by TCP state counts.",
+        ),
         _ => return None,
     };
     let mut f = finding(
@@ -830,6 +846,11 @@ mod tests {
             ("EDQUOT", "space-quotas"),
             ("EMFILE", "fd-ofd"),
             ("ENFILE", "fd-ofd"),
+            ("ECONNREFUSED", "tcp"),
+            ("ETIMEDOUT", "tcp"),
+            ("ENETUNREACH", "tcp"),
+            ("EHOSTUNREACH", "tcp"),
+            ("EADDRNOTAVAIL", "tcp"),
         ] {
             let f = errno_finding(&observation("errno", &[]), errno, true).unwrap();
             assert_eq!(f.concept_id, id);

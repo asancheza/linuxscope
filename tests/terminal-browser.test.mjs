@@ -19,7 +19,7 @@ async function server(enabled) {
     child.once("exit", () => reject(new Error("Local server exited before readiness.")));
     child.stderr.on("data", (bytes) => {
       output += bytes.toString();
-      const origin = output.match(/LinuxScope: (http:\/\/\S+)/)?.[1];
+      const origin = output.match(/LinuxScope: (http:\/\/\S+) \(loopback only;[^\n]*\n/)?.[1];
       if (origin) {
         clearTimeout(ready);
         resolve({ origin, token: output.match(/Terminal capability[^\n]*: ([a-f0-9]{64})/)?.[1] });

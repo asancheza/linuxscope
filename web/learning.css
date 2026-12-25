@@ -1,0 +1,11 @@
+.learning-frame { border: 1px solid var(--line); border-radius: 8px; padding: 12px; }
+.learning-choices { display: flex; flex-wrap: wrap; gap: 8px; margin: 10px 0; }
+.learning-choices button { white-space: normal; text-align: left; max-width: 100%; }
+.learning-feedback { min-height: 1.5em; }
+.learning-lab { border-left: 3px solid var(--line); padding-left: 12px; margin: 14px 0; }
+.learning-lab pre { max-width: 100%; white-space: pre-wrap; overflow-wrap: anywhere; font: 11px/1.8 var(--mono); }
+@media (max-width: 600px) {
+  .learning-choices { flex-direction: column; }
+  .learning-choices button { width: 100%; }
+  .learning-frame { padding: 8px; }
+}

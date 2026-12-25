@@ -77,6 +77,10 @@ function courseShowLesson(id, focus = false) {
   drawing.setAttribute("aria-label", `Schematic mental model: ${lesson.title}`);
   figure.append(drawing, el("figcaption", "", "Schematic teaching diagram, not a captured kernel graph, live values or a complete implementation."));
   diagram.append(figure); container.append(diagram);
+  if (lesson.interactiveModel) {
+    if (typeof courseRenderInteractive === "function") courseRenderInteractive(container, lesson.interactiveModel);
+    else container.append(el("p", "error-notice", "Interactive teaching models could not be loaded; no live state has been substituted."));
+  }
 
   const observation = courseSection("course-observe", "3. Observe it in LinuxScope");
   courseList(observation, lesson.observe.steps);
@@ -124,6 +128,7 @@ function courseShowLesson(id, focus = false) {
     commands.append(block);
   }
   container.append(commands);
+  if (lesson.labs?.length) courseRenderLabs(container, lesson);
 
   const pitfalls = courseSection("course-pitfalls", "5. Avoid the tempting wrong conclusion");
   courseList(pitfalls, lesson.pitfalls);
@@ -135,6 +140,7 @@ function courseShowLesson(id, focus = false) {
   const answer = el("details", "course-answer");
   answer.append(el("summary", "", "Reveal a reasoned answer"), el("p", "", lesson.question.answer));
   question.append(answer); container.append(question);
+  if (lesson.check && typeof courseRenderCheck === "function") courseRenderCheck(container, lesson.check);
 
   const references = courseSection("course-references", "Read the primary references");
   for (const source of module.references) {
@@ -153,6 +159,38 @@ function courseShowLesson(id, focus = false) {
     if (matchMedia("(max-width: 900px)").matches) $("course-syllabus-box").open = false;
     title.focus();
   }
+}
+
+function courseRenderLabs(parent, lesson) {
+  const section = courseSection("course-labs", "Practice in an isolated disposable container");
+  section.append(el("p", "course-caveat",
+    "Native / CLI opt-in only. This page never runs or records a terminal command. Docker must already be configured with a Linux engine and a trusted local Python image. No automatic install or pull. The public demo cannot observe these labs."));
+  for (const id of lesson.labs) {
+    const lab = window.LinuxScopeCourse.labs[id];
+    if (!lab) {
+      section.append(el("p", "error-notice", `Lab unavailable: ${id}`));
+      continue;
+    }
+    const block = el("article", "learning-lab");
+    block.append(el("h4", "", lab.title), el("p", "", `Predict: ${lab.predict}`),
+      el("p", "", lab.scope));
+    const command = `linuxscope lab-container ${id} --allow-container --hold 5`;
+    const code = el("pre", "", command);
+    code.tabIndex = 0;
+    const copy = el("button", "text-button", "Copy lab command");
+    const prepare = el("button", "text-button", "Prepare lab command");
+    copy.type = prepare.type = "button";
+    copy.addEventListener("click", () => copyCommand(command));
+    prepare.addEventListener("click", () => prepareTerminalCommand(command,
+      `Native disposable lab: ${lab.title}. Requires your explicit execution; never a host PID lab.`));
+    block.append(code, copy, prepare);
+    courseList(block, lab.steps);
+    block.append(el("p", "course-caveat",
+      "Container PIDs are not desktop-host PIDs. Use only the exact owned container ID printed by this run. The CLI limits CPU, memory, tasks, FDs and lifetime; network and host mounts are disabled. Never run this workload directly on the host."));
+    if (typeof courseRenderCheck === "function") courseRenderCheck(block, lab.check, `lab-check-${id}`);
+    section.append(block);
+  }
+  parent.append(section);
 }
 
 function initializeCourse() {

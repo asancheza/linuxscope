@@ -1,0 +1,24 @@
+worker 42/42 1.000000000: sched:sched_switch: prev_comm=worker prev_pid=42 prev_prio=120 prev_state=S ==> next_comm=other next_pid=7 next_prio=120
+        ffff schedule ([kernel.kallsyms])
+        aaaa worker (fixture)
+
+other 7/7 1.020000000: sched:sched_wakeup: comm=worker pid=42 prio=120 target_cpu=000
+        bbbb wake_up ([kernel.kallsyms])
+
+other 7/7 1.030000000: sched:sched_switch: prev_comm=other prev_pid=7 prev_state=R ==> next_comm=worker next_pid=42
+
+worker 42/42 1.040000000: sched:sched_switch: prev_comm=worker prev_pid=42 prev_state=R+ ==> next_comm=other next_pid=7
+        ffff schedule ([kernel.kallsyms])
+        aaaa worker (fixture)
+
+other 7/7 1.050000000: sched:sched_switch: prev_comm=other prev_pid=7 prev_state=R ==> next_comm=worker next_pid=42
+
+worker 42/42 1.060000000: sched:sched_switch: prev_comm=worker prev_pid=42 prev_state=D ==> next_comm=other next_pid=7
+        ffff schedule ([kernel.kallsyms])
+        aaaa worker (fixture)
+
+other 7/7 1.070000000: sched:sched_switch: prev_comm=other prev_pid=7 prev_state=R ==> next_comm=worker next_pid=42
+
+worker 42/42 1.080000000: sched:sched_switch: prev_comm=worker prev_pid=42 prev_state=S ==> next_comm=other next_pid=7
+        ffff schedule ([kernel.kallsyms])
+

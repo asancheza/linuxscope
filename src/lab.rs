@@ -1,5 +1,291 @@
 use anyhow::{Context, Result, bail};
 
+const CONTAINER_SCRIPT: &str = include_str!("../scripts/container-lab.py");
+const FAMILIES: &[&str] = &["fd-exhaustion", "zombies", "deleted-open", "cpu-throttling"];
+
+#[cfg(unix)]
+static LAB_INTERRUPTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+#[cfg(unix)]
+extern "C" fn interrupt_lab(_: libc::c_int) {
+    LAB_INTERRUPTED.store(true, std::sync::atomic::Ordering::Relaxed);
+}
+
+#[cfg(unix)]
+struct LabSignals {
+    int: libc::sighandler_t,
+    term: libc::sighandler_t,
+}
+
+#[cfg(unix)]
+impl LabSignals {
+    fn install() -> Result<Self> {
+        LAB_INTERRUPTED.store(false, std::sync::atomic::Ordering::Relaxed);
+        let handler = interrupt_lab as *const () as libc::sighandler_t;
+        let int = unsafe { libc::signal(libc::SIGINT, handler) };
+        if int == libc::SIG_ERR {
+            return Err(std::io::Error::last_os_error())
+                .context("installing lab interrupt handler");
+        }
+        let term = unsafe { libc::signal(libc::SIGTERM, handler) };
+        if term == libc::SIG_ERR {
+            let error = std::io::Error::last_os_error();
+            unsafe {
+                libc::signal(libc::SIGINT, int);
+            }
+            return Err(error).context("installing lab termination handler");
+        }
+        Ok(Self { int, term })
+    }
+}
+
+#[cfg(unix)]
+impl Drop for LabSignals {
+    fn drop(&mut self) {
+        unsafe {
+            libc::signal(libc::SIGINT, self.int);
+            libc::signal(libc::SIGTERM, self.term);
+        }
+    }
+}
+
+/// Explicit CLI-only workloads; never register this function with the read-only HTTP API.
+pub fn run_container(family: &str, hold_seconds: u64, allow_container: bool) -> Result<()> {
+    use std::process::{Command, Stdio};
+    use std::time::{Duration, Instant};
+
+    anyhow::ensure!(
+        allow_container,
+        "container labs require explicit --allow-container; nothing was started"
+    );
+    anyhow::ensure!(
+        FAMILIES.contains(&family),
+        "unsupported container lab: {family}"
+    );
+    anyhow::ensure!(
+        hold_seconds <= 20,
+        "--hold must be between 0 and 20 seconds"
+    );
+    let engine = docker_output(&["info", "--format", "{{.OSType}}"])?;
+    anyhow::ensure!(
+        engine.trim() == "linux",
+        "container labs require a Linux Docker engine"
+    );
+    let image = match std::env::var("LINUXSCOPE_LAB_IMAGE") {
+        Ok(image) => image,
+        Err(std::env::VarError::NotPresent) => "python:3.12-alpine".into(),
+        Err(error) => return Err(error).context("invalid LINUXSCOPE_LAB_IMAGE"),
+    };
+    anyhow::ensure!(
+        !image.is_empty() && !image.starts_with('-') && !image.chars().any(char::is_whitespace),
+        "LINUXSCOPE_LAB_IMAGE must name one trusted local image"
+    );
+    let image_volumes = docker_output(&["image", "inspect", &image, "--format", "{{json .Config.Volumes}}"])
+        .with_context(|| format!("required local image {image} is missing; no image was pulled. Prepare python:3.12-alpine yourself, or explicitly set LINUXSCOPE_LAB_IMAGE to a trusted local Linux image with python3"))?;
+    let volumes: serde_json::Value =
+        serde_json::from_str(image_volumes.trim()).context("reading declared image volumes")?;
+    anyhow::ensure!(
+        volumes.is_null()
+            || volumes
+                .as_object()
+                .is_some_and(|entries| entries.is_empty()),
+        "lab images must not declare volumes; no host or persistent volume mounts are allowed"
+    );
+    #[cfg(unix)]
+    let _signals = LabSignals::install()?;
+    let cid_dir = tempfile::tempdir().context("creating private container-ID directory")?;
+    let cid_file = cid_dir.path().join("container.cid");
+    let mut command = Command::new("docker");
+    command.arg("run").arg("--cidfile").arg(&cid_file).args([
+        "--pull",
+        "never",
+        "--rm",
+        "--init",
+        "--network",
+        "none",
+        "--user",
+        "65534:65534",
+        "--cap-drop",
+        "ALL",
+        "--security-opt",
+        "no-new-privileges",
+        "--read-only",
+        "--tmpfs",
+        "/tmp:rw,noexec,nosuid,size=8m",
+        "--memory",
+        "64m",
+        "--memory-swap",
+        "64m",
+        "--cpus",
+        "0.25",
+        "--pids-limit",
+        "32",
+        "--ulimit",
+        "nofile=64:64",
+        "--label",
+        "org.linuxscope.disposable-lab=true",
+        "--entrypoint",
+        "python3",
+        &image,
+        "-u",
+        "-c",
+        CONTAINER_SCRIPT,
+        family,
+        &hold_seconds.to_string(),
+    ]);
+    println!("Native disposable Linux lab: {family}.");
+    println!("No host mounts, network, root, capabilities or arbitrary workload commands.");
+    println!(
+        "Container PIDs printed below are namespace-local. docker top PIDs belong to the Linux engine, not necessarily your desktop host."
+    );
+    // A single run lets Docker own startup cleanup; no separate unstarted-container phase.
+    let mut child = command
+        .stdin(Stdio::null())
+        .stdout(Stdio::inherit())
+        .stderr(Stdio::inherit())
+        .spawn()
+        .context("starting disposable lab container")?;
+    let mut cleanup = ContainerCleanup {
+        id: None,
+        removed: false,
+    };
+    #[cfg(unix)]
+    let mut forwarded_interrupt = false;
+    let deadline = Instant::now() + Duration::from_secs(hold_seconds + 25);
+    let result = loop {
+        if cleanup.id.is_none() {
+            match std::fs::read_to_string(&cid_file) {
+                Ok(id) => {
+                    let id = id.trim().to_owned();
+                    if !id.is_empty() {
+                        anyhow::ensure!(
+                            id.len() == 64 && id.bytes().all(|byte| byte.is_ascii_hexdigit()),
+                            "Docker returned an invalid container ID"
+                        );
+                        println!("Only container {id} is owned by this invocation.");
+                        println!("During the hold: docker top {id} -eo pid,ppid,stat,comm");
+                        println!(
+                            "Read container-local evidence: docker exec {id} cat /proc/PID/status (replace PID with the workload PID emitted by this lab, not host PID 1)"
+                        );
+                        cleanup.id = Some(id);
+                    }
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Err(error) => return Err(error).context("reading owned container ID"),
+            }
+        }
+        #[cfg(unix)]
+        if LAB_INTERRUPTED.load(std::sync::atomic::Ordering::Relaxed) && !forwarded_interrupt {
+            // Docker forwards termination to its own workload and removes startup failures.
+            let sent = unsafe { libc::kill(child.id() as libc::pid_t, libc::SIGTERM) };
+            if sent != 0 {
+                let error = std::io::Error::last_os_error();
+                if error.raw_os_error() != Some(libc::ESRCH) {
+                    return Err(error).context("forwarding lab interruption to Docker");
+                }
+            }
+            forwarded_interrupt = true;
+        }
+        if let Some(status) = child.try_wait().context("waiting for lab container")? {
+            break if status.success() {
+                Ok(())
+            } else {
+                Err(anyhow::anyhow!(
+                    "container lab failed ({status}); inspect its explicit failure output"
+                ))
+            };
+        }
+        if Instant::now() >= deadline {
+            let _ = child.kill();
+            let _ = child.wait();
+            break Err(anyhow::anyhow!(
+                "container lab exceeded its bounded lifetime"
+            ));
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    };
+    cleanup.remove()?;
+    #[cfg(unix)]
+    anyhow::ensure!(
+        !forwarded_interrupt,
+        "container lab interrupted; owned container cleanup completed"
+    );
+    result?;
+    println!("Disposable container removed; no host failure was injected.");
+    Ok(())
+}
+
+fn docker_output(args: &[&str]) -> Result<String> {
+    use std::io::{Read, Seek};
+    use std::process::{Command, Stdio};
+    use std::time::{Duration, Instant};
+    // Files avoid pipe backpressure while allowing a bounded Docker-client wait.
+    let mut stdout = tempfile::tempfile()?;
+    let mut stderr = tempfile::tempfile()?;
+    let mut child = Command::new("docker")
+        .args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::from(stdout.try_clone()?))
+        .stderr(Stdio::from(stderr.try_clone()?))
+        .spawn()
+        .context("Docker CLI is missing or could not start; install/configure it explicitly")?;
+    let deadline = Instant::now() + Duration::from_secs(15);
+    let status = loop {
+        if let Some(status) = child.try_wait()? {
+            break status;
+        }
+        if Instant::now() >= deadline {
+            let _ = child.kill();
+            let _ = child.wait();
+            bail!("Docker command timed out; engine unavailable or unresponsive");
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    };
+    stdout.rewind()?;
+    stderr.rewind()?;
+    let mut output = String::new();
+    let mut errors = String::new();
+    stdout.read_to_string(&mut output)?;
+    stderr.read_to_string(&mut errors)?;
+    anyhow::ensure!(status.success(), "Docker command failed: {}", errors.trim());
+    Ok(output)
+}
+
+struct ContainerCleanup {
+    id: Option<String>,
+    removed: bool,
+}
+
+impl ContainerCleanup {
+    fn remove(&mut self) -> Result<()> {
+        let Some(id) = &self.id else {
+            return Ok(());
+        };
+        // --rm may already have removed our exact container after normal completion.
+        match docker_output(&["rm", "--force", id]) {
+            Ok(_) => {
+                self.removed = true;
+                Ok(())
+            }
+            Err(error) if error.to_string().contains("No such container") => {
+                self.removed = true;
+                Ok(())
+            }
+            Err(error) => Err(error).context(format!("cleanup failed for owned container {id}")),
+        }
+    }
+}
+
+impl Drop for ContainerCleanup {
+    fn drop(&mut self) {
+        if !self.removed
+            && let Err(error) = self.remove()
+        {
+            eprintln!("LinuxScope container cleanup error: {error:#}");
+        }
+    }
+}
+
 pub fn run(hold_seconds: u64) -> Result<()> {
     #[cfg(unix)]
     {
@@ -120,6 +406,13 @@ fn demonstrate_fork(fd: std::os::fd::RawFd) -> Result<()> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn container_labs_reject_unsafe_or_invalid_requests_before_docker() {
+        assert!(super::run_container("fd-exhaustion", 0, false).is_err());
+        assert!(super::run_container("arbitrary-program", 0, true).is_err());
+        assert!(super::run_container("fd-exhaustion", 21, true).is_err());
+    }
+
     #[test]
     fn lab_runs_and_bounds_hold_time() {
         super::run(0).unwrap();

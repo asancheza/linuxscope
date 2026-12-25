@@ -872,6 +872,10 @@ fn process_details(report: &mut HealthReport, scope: &str, at: &str) {
                         "Cpus_allowed_list"
                             | "Mems_allowed_list"
                             | "VmRSS"
+                            | "VmSize"
+                            | "RssAnon"
+                            | "RssFile"
+                            | "RssShmem"
                             | "VmSwap"
                             | "Threads"
                             | "CapEff"
@@ -1109,7 +1113,11 @@ fn tasks(report: &mut HealthReport, dir: &str, scope: &str, at: &str) {
 }
 
 fn tcp_counts(text: &str) -> Result<BTreeMap<String, String>> {
-    let mut counts = BTreeMap::<String, u64>::new();
+    let mut counts: BTreeMap<String, u64> =
+        ["time_wait", "close_wait", "established", "listen", "other"]
+            .into_iter()
+            .map(|state| (state.into(), 0))
+            .collect();
     for line in text.lines().skip(1).take(MAX_SOCKETS) {
         let fields: Vec<_> = line.split_whitespace().collect();
         if fields.len() < 10 {

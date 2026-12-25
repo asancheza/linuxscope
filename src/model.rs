@@ -24,6 +24,7 @@ pub struct System {
 pub struct Process {
     pub pid: u32,
     pub parent_pid: u32,
+    #[serde(serialize_with = "decimal")]
     pub start_ticks: u64,
     pub name: String,
     pub state: String,
@@ -158,7 +159,7 @@ mod tests {
 
     #[test]
     fn graph_keys_inodes_by_device_without_inventing_ofds() {
-        let process = Process {
+        let mut process = Process {
             pid: 7,
             parent_pid: 1,
             start_ticks: 12,
@@ -168,6 +169,10 @@ mod tests {
             rss_bytes: 0,
             fd_count: Some(3),
         };
+        process.start_ticks = u64::MAX;
+        let identity = serde_json::to_value(&process).unwrap();
+        assert_eq!(identity["start_ticks"], u64::MAX.to_string());
+        process.start_ticks = 12;
         let mut descriptors: Vec<_> = [1, 1, 2]
             .into_iter()
             .enumerate()

@@ -215,6 +215,15 @@ enum Command {
         #[command(subcommand)]
         command: LabCommand,
     },
+    /// Run a fixed educational experiment in a disposable, resource-limited Docker container
+    LabContainer {
+        #[arg(value_parser = ["fd-exhaustion", "zombies", "deleted-open", "cpu-throttling"])]
+        family: String,
+        #[arg(long)]
+        allow_container: bool,
+        #[arg(long, default_value_t = 5, value_parser = clap::value_parser!(u64).range(0..=20))]
+        hold: u64,
+    },
 }
 
 #[derive(Subcommand)]
@@ -440,6 +449,11 @@ fn main() -> Result<()> {
         Command::Lab {
             command: LabCommand::Run { hold, .. },
         } => lab::run(hold),
+        Command::LabContainer {
+            family,
+            allow_container,
+            hold,
+        } => lab::run_container(&family, hold, allow_container),
         Command::Web {
             listen,
             storage_root,

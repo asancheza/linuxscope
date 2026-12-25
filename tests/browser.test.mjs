@@ -15,7 +15,7 @@ test("browser investigation controls, frozen sessions and demo isolation", { ski
   const kernelExamples = context.window.LinuxScopeKernelTypeExamples;
   vm.runInNewContext(await readFile(new URL("course-data.js", root), "utf8"), context);
   const lessons = context.window.LinuxScopeCourse.modules.flatMap((module) => module.lessons);
-  const assets = new Map(await Promise.all(["index.html", "app.js", "terminal.js", "demo-data.js", "kernel-types-examples.js", "health.js", "health-catalog.js", "course-data.js", "course.js", "style.css", "favicon.svg", "InterVariable.woff2"]
+  const assets = new Map(await Promise.all(["index.html", "app.js", "terminal.js", "investigation.js", "profiling.js", "profiling.css", "learning-models.js", "learning.css", "demo-data.js", "kernel-types-examples.js", "health.js", "health-catalog.js", "course-data.js", "course.js", "style.css", "favicon.svg", "InterVariable.woff2"]
     .map(async (file) => [file, await readFile(new URL(file, root))])));
   const server = createServer((request, response) => {
     const file = new URL(request.url, "http://local").pathname.slice(1) || "index.html";
@@ -103,7 +103,7 @@ test("browser investigation controls, frozen sessions and demo isolation", { ski
     await page.locator(".course-safety > summary").click();
     for (let index = 0; index < lessons.length; index++) {
       assert.equal(await page.locator("#course-lesson-title").textContent(), lessons[index].title);
-      assert.equal(await page.locator("#course-lesson .course-section").count(), 7);
+      assert.equal(await page.locator("#course-lesson > .course-section:not(#course-interactive):not(#course-labs):not(#course-check)").count(), 7);
       assert.equal(await page.locator("#course-diagram pre").textContent(), lessons[index].diagram);
       assert.equal(await page.locator(".course-answer").evaluate((node) => node.open), false);
       await page.locator(".course-answer > summary").click();

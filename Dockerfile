@@ -4,6 +4,7 @@ COPY Cargo.toml Cargo.lock ./
 COPY src ./src
 COPY web ./web
 COPY tests ./tests
+COPY scripts ./scripts
 RUN cargo test --locked && cargo build --release --locked
 
 FROM build AS integration-check

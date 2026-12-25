@@ -5,7 +5,7 @@ import { createHash } from "node:crypto";
 const root = new URL("../", import.meta.url);
 const destination = new URL("dist/", root);
 const versions = new Map();
-for (const name of ["app.js", "terminal.js", "demo-data.js", "kernel-types-examples.js", "health.js", "health-catalog.js", "course-data.js", "course.js", "style.css", "favicon.svg", "site.css", "site.js"]) {
+for (const name of ["app.js", "terminal.js", "investigation.js", "profiling.js", "profiling.css", "learning-models.js", "learning.css", "demo-data.js", "kernel-types-examples.js", "health.js", "health-catalog.js", "course-data.js", "course.js", "style.css", "favicon.svg", "site.css", "site.js"]) {
   const directory = name.startsWith("site.") ? "site" : "web";
   const bytes = await readFile(new URL(`${directory}/${name}`, root));
   versions.set(name, createHash("sha256").update(bytes).digest("hex").slice(0, 12));
@@ -18,7 +18,7 @@ function versionAssets(source) {
   });
 }
 await mkdir(destination, { recursive: true });
-for (const name of ["app.js", "terminal.js", "demo-data.js", "kernel-types-examples.js", "health.js", "health-catalog.js", "course-data.js", "course.js", "style.css", "favicon.svg", "InterVariable.woff2", "Inter-LICENSE.txt"]) {
+for (const name of ["app.js", "terminal.js", "investigation.js", "profiling.js", "profiling.css", "learning-models.js", "learning.css", "demo-data.js", "kernel-types-examples.js", "health.js", "health-catalog.js", "course-data.js", "course.js", "style.css", "favicon.svg", "InterVariable.woff2", "Inter-LICENSE.txt"]) {
   await cp(new URL(`web/${name}`, root), new URL(name, destination));
 }
 const html = await readFile(new URL("web/index.html", root), "utf8");
@@ -31,6 +31,11 @@ const demo = html.replace('data-source="live"', 'data-source="demo"')
   .replaceAll('src="./kernel-types-examples.js"', 'src="../kernel-types-examples.js"')
   .replaceAll('src="./health-catalog.js"', 'src="../health-catalog.js"')
   .replaceAll('src="./health.js"', 'src="../health.js"')
+  .replaceAll('src="./investigation.js"', 'src="../investigation.js"')
+  .replaceAll('src="./profiling.js"', 'src="../profiling.js"')
+  .replaceAll('href="./profiling.css"', 'href="../profiling.css"')
+  .replaceAll('src="./learning-models.js"', 'src="../learning-models.js"')
+  .replaceAll('href="./learning.css"', 'href="../learning.css"')
   .replaceAll('src="./course-data.js"', 'src="../course-data.js"')
   .replaceAll('src="./course.js"', 'src="../course.js"')
   .replaceAll('src="./app.js"', 'src="../app.js"')

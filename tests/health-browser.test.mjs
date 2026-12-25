@@ -11,7 +11,7 @@ test("health coverage, contextual cases, keyboard/mobile and stale PID responses
   const context = { window: {}, structuredClone };
   vm.runInNewContext(await readFile(new URL("demo-data.js", root), "utf8"), context);
   const fixture = context.window.LinuxScopeDemo;
-  const files = ["index.html", "app.js", "terminal.js", "demo-data.js", "kernel-types-examples.js", "health.js", "health-catalog.js", "course-data.js", "course.js", "style.css", "favicon.svg", "InterVariable.woff2"];
+  const files = ["index.html", "app.js", "terminal.js", "investigation.js", "profiling.js", "profiling.css", "learning-models.js", "learning.css", "demo-data.js", "kernel-types-examples.js", "health.js", "health-catalog.js", "course-data.js", "course.js", "style.css", "favicon.svg", "InterVariable.woff2"];
   const assets = new Map(await Promise.all(files.map(async (file) => [file, await readFile(new URL(file, root))])));
   const server = createServer((request, response) => {
     const file = new URL(request.url, "http://local").pathname.slice(1) || "index.html";

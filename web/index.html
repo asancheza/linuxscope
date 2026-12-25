@@ -8,13 +8,18 @@
   <title>LinuxScope &mdash; Linux internals, made visible</title>
   <link rel="icon" type="image/svg+xml" href="./favicon.svg">
   <link rel="stylesheet" href="./style.css">
+  <link rel="stylesheet" href="./learning.css">
+  <link rel="stylesheet" href="./profiling.css">
   <script src="./demo-data.js" defer></script>
   <script src="./kernel-types-examples.js" defer></script>
   <script src="./health-catalog.js" defer></script>
   <script src="./health.js" defer></script>
+  <script src="./investigation.js" defer></script>
   <script src="./course-data.js" defer></script>
+  <script src="./learning-models.js" defer></script>
   <script src="./course.js" defer></script>
   <script src="./terminal.js" defer></script>
+  <script src="./profiling.js" defer></script>
   <script src="./app.js" defer></script>
 </head>
 <body>
@@ -119,6 +124,7 @@
         </aside>
       </section>
       <section id="health-view" hidden aria-label="Health and warnings">
+        <div id="investigation-mount"></div>
         <div id="health-error" class="error-notice" role="alert" hidden></div>
         <p id="health-summary" class="observation" role="status">No health observations collected. Unknown is not healthy.</p>
         <p id="health-source" class="cpu-summary"></p>

@@ -1,6 +1,6 @@
 use crate::{
-    FD_EXPLANATION, binary, boot, collector, cpu, health, kernel_types, memory, resolver, storage,
-    tracing, traffic,
+    FD_EXPLANATION, binary, boot, collector, cpu, health, investigation, kernel_types, memory,
+    profiling, resolver, storage, tracing, traffic,
 };
 use anyhow::{Result, bail};
 use axum::{
@@ -30,6 +30,8 @@ pub struct WebOptions {
 struct AppState {
     capture: traffic::CaptureManager,
     tracing: tracing::TraceManager,
+    investigation: investigation::InvestigationManager,
+    profiling: profiling::ProfileManager,
     storage: Result<storage::FilesystemExplorer, String>,
     storage_root: PathBuf,
     enable_capture: bool,
@@ -390,6 +392,7 @@ async fn health_report(
         )
             .into_response();
     }
+
     collect_json(move || {
         let trace = state.tracing.snapshot()?;
         let report = health::inspect(
@@ -409,6 +412,73 @@ async fn health_report(
         Ok(report)
     })
     .await
+}
+
+async fn investigation_start(
+    State(state): State<Arc<AppState>>,
+    Json(input): Json<investigation::StartOptions>,
+) -> Response {
+    collect_json(move || {
+        let trace = state.tracing.snapshot()?;
+        state.investigation.start(input, trace.as_ref())
+    })
+    .await
+}
+
+async fn investigation_sample(
+    State(state): State<Arc<AppState>>,
+    Json(_): Json<Empty>,
+) -> Response {
+    collect_json(move || {
+        let trace = state.tracing.snapshot()?;
+        state.investigation.sample(trace.as_ref())
+    })
+    .await
+}
+
+async fn investigation_stop(State(state): State<Arc<AppState>>, Json(_): Json<Empty>) -> Response {
+    collect_json(move || state.investigation.stop()).await
+}
+
+async fn investigation_report(State(state): State<Arc<AppState>>) -> Response {
+    collect_json(move || state.investigation.snapshot()).await
+}
+
+async fn investigation_export(
+    State(state): State<Arc<AppState>>,
+    Json(_): Json<Empty>,
+) -> Response {
+    collect_json(move || state.investigation.export()).await
+}
+
+async fn profile_report(State(state): State<Arc<AppState>>) -> Response {
+    if !state.enable_tracing {
+        return unavailable(
+            "Profiling disabled; restart with --enable-tracing and start explicitly.",
+        );
+    }
+    collect_json(move || state.profiling.snapshot()).await
+}
+
+async fn profile_start(
+    State(state): State<Arc<AppState>>,
+    Json(mut input): Json<profiling::ProfileOptions>,
+) -> Response {
+    if !state.enable_tracing {
+        return unavailable(
+            "Profiling disabled; restart with --enable-tracing and start explicitly.",
+        );
+    }
+    input.max_samples = 10_000;
+    input.max_output_bytes = 4 * 1024 * 1024;
+    collect_json(move || state.profiling.start(input)).await
+}
+
+async fn profile_stop(State(state): State<Arc<AppState>>, Json(_): Json<Empty>) -> Response {
+    if !state.enable_tracing {
+        return unavailable("Profiling disabled at startup.");
+    }
+    collect_json(move || state.profiling.stop()).await
 }
 
 async fn collect_json<T: serde::Serialize + Send + 'static>(
@@ -526,6 +596,8 @@ pub fn router() -> Router {
     configured_router(Arc::new(AppState {
         capture: traffic::CaptureManager::new(),
         tracing: tracing::TraceManager::new(),
+        investigation: investigation::InvestigationManager::new(),
+        profiling: profiling::ProfileManager::new(),
         storage,
         storage_root,
         enable_capture: false,
@@ -536,6 +608,51 @@ pub fn router() -> Router {
 
 fn configured_router(state: Arc<AppState>) -> Router {
     Router::new()
+        .route(
+            "/profiling.js",
+            get(|| async {
+                (
+                    [(header::CONTENT_TYPE, "text/javascript; charset=utf-8")],
+                    include_str!("../web/profiling.js"),
+                )
+            }),
+        )
+        .route(
+            "/profiling.css",
+            get(|| async {
+                (
+                    [(header::CONTENT_TYPE, "text/css; charset=utf-8")],
+                    include_str!("../web/profiling.css"),
+                )
+            }),
+        )
+        .route(
+            "/learning-models.js",
+            get(|| async {
+                (
+                    [(header::CONTENT_TYPE, "text/javascript; charset=utf-8")],
+                    include_str!("../web/learning-models.js"),
+                )
+            }),
+        )
+        .route(
+            "/learning.css",
+            get(|| async {
+                (
+                    [(header::CONTENT_TYPE, "text/css; charset=utf-8")],
+                    include_str!("../web/learning.css"),
+                )
+            }),
+        )
+        .route(
+            "/investigation.js",
+            get(|| async {
+                (
+                    [(header::CONTENT_TYPE, "text/javascript; charset=utf-8")],
+                    include_str!("../web/investigation.js"),
+                )
+            }),
+        )
         .route(
             "/terminal.js",
             get(|| async {
@@ -650,6 +767,14 @@ fn configured_router(state: Arc<AppState>) -> Router {
         )
         .route("/api/snapshot", get(snapshot))
         .route("/api/health", get(health_report))
+        .route("/api/investigation", get(investigation_report))
+        .route("/api/investigation/start", post(investigation_start))
+        .route("/api/investigation/sample", post(investigation_sample))
+        .route("/api/investigation/stop", post(investigation_stop))
+        .route("/api/investigation/export", post(investigation_export))
+        .route("/api/profile", get(profile_report))
+        .route("/api/profile/start", post(profile_start))
+        .route("/api/profile/stop", post(profile_stop))
         .route("/api/concepts", get(|| async { Json(health::concepts()) }))
         .route("/api/cases", get(|| async { Json(health::cases()) }))
         .route("/api/cpu", get(cpu_report))
@@ -695,6 +820,8 @@ pub fn run(options: WebOptions) -> Result<()> {
     let state = Arc::new(AppState {
         capture: traffic::CaptureManager::new(),
         tracing: tracing::TraceManager::new(),
+        investigation: investigation::InvestigationManager::new(),
+        profiling: profiling::ProfileManager::new(),
         storage: if cfg!(target_os = "linux") {
             Ok(storage::FilesystemExplorer::new(&storage_root)?)
         } else {
@@ -769,8 +896,12 @@ pub fn run(options: WebOptions) -> Result<()> {
                 let tracing = state.tracing.snapshot().and_then(|view| {
                     if view.is_some() { state.tracing.stop().map(|_| ()) } else { Ok(()) }
                 });
+                let profiling = state.profiling.snapshot().and_then(|view| {
+                    if view.is_some() { state.profiling.stop().map(|_| ()) } else { Ok(()) }
+                });
                 capture?;
                 tracing?;
+                profiling?;
                 Ok::<_, anyhow::Error>(())
             }).await??;
             Ok(())

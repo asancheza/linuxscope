@@ -1,0 +1,8 @@
+worker 42/42 1.000000001: cpu-clock:
+        ffff hash_bytes+0x10 (fixture)
+        aaaa worker (fixture)
+
+worker 42/42 1.010000001: cpu-clock:
+        1234 [unknown] ([unknown])
+        aaaa worker (fixture)
+

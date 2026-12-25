@@ -42,6 +42,7 @@ const text = (id, value) => { $(id).textContent = String(value); };
 const number = (value) => value.toLocaleString("en-US");
 const gib = (value) => (value / 1073741824).toFixed(1);
 let toastTimeout;
+let profilingEnabled = false;
 const sessions = { traffic: null, trace: null };
 const sessionBusy = new Set();
 let kernelReport = null;
@@ -1183,6 +1184,7 @@ async function loadCapabilities() {
   }
   try {
     const report = await api("capabilities");
+    profilingEnabled = report.tracing_enabled;
     text("traffic-status", `${report.capture_enabled ? "Capture opted in" : "Capture disabled; restart with --enable-capture"}. ${report.capture_note}`);
     text("trace-status", `${report.tracing_enabled ? "Tracing opted in" : "Tracing disabled; restart with --enable-tracing"}. ${report.tracing_note}`);
     text("storage-root", `Server root: ${report.storage_root}. Relative paths only; no symlink following or contents. ${report.storage_error ?? ""}`);
@@ -1199,6 +1201,10 @@ if (demo) {
 }
 resetLab();
 initializeHealth();
+window.LinuxScopeInvestigation?.mount($("investigation-mount"), { api, demo, getIdentity: selectedIdentity, getSnapshot: () => state.snapshot, el, renderEvidence });
+window.LinuxScopeProfiling?.mount($("trace-view"), { demo, enabled: () => profilingEnabled,
+  getIdentity: () => { const identity = selectedIdentity(); return { pid: identity.pid, startTicks: identity.start_ticks }; },
+  api: (path, body) => api(path.replace(/^\/api\//, ""), body) });
 initializeTerminal();
 initializeCourse();
 const initialView = new URLSearchParams(location.search).get("view");

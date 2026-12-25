@@ -1,0 +1,18 @@
+.profiling-panel { margin-top: 1.25rem; padding: 1rem; border: 1px solid var(--border, #39414c); border-radius: 8px; }
+.profile-controls { display: flex; gap: .5rem; align-items: center; flex-wrap: wrap; }
+.profile-controls select, .profile-controls input { padding: .4rem; color: inherit; background: var(--bg, #161b22); border: 1px solid var(--border, #39414c); border-radius: 4px; }
+.profile-controls input { width: 7rem; }
+.profile-status, .profile-coverage { overflow-wrap: anywhere; font-size: .85rem; }
+.profile-group { margin: 1rem 0; }
+.profile-flamegraph { width: 100%; overflow-x: auto; border: 1px solid var(--border, #39414c); }
+.profile-flame-row { position: relative; height: 28px; min-width: 500px; }
+.profile-frame { position: absolute; height: 27px; padding: 2px 4px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; border: 1px solid #161b22; color: #10141b; font: 12px monospace; cursor: pointer; }
+.profile-frame:focus-visible { outline: 2px solid #fff; z-index: 1; }
+.profile-on_cpu { background: #efaf64; }
+.profile-blocked { background: #82b8dc; }
+.profile-runnable { background: #bda0e3; }
+.profile-unclassified_wait { background: #aab2be; }
+.profile-frame-detail, .profile-diagnostics { max-height: 14rem; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; font-size: .8rem; }
+.profile-stack-table { width: 100%; table-layout: fixed; font-size: .8rem; border-collapse: collapse; }
+.profile-stack-table th, .profile-stack-table td { text-align: left; padding: .4rem; border-bottom: 1px solid var(--border, #39414c); overflow-wrap: anywhere; }
+.profile-stack-table th:first-child { width: 65%; }
