@@ -1201,7 +1201,9 @@ if (demo) {
 }
 resetLab();
 initializeHealth();
-window.LinuxScopeInvestigation?.mount($("investigation-mount"), { api, demo, getIdentity: selectedIdentity, getSnapshot: () => state.snapshot, el, renderEvidence });
+window.LinuxScopeCapabilities?.mount($("capabilities-mount"), { demo });
+window.LinuxScopeInvestigation?.mount($("investigation-mount"), { api, demo, getIdentity: selectedIdentity, getSnapshot: () => state.snapshot, el, renderEvidence,
+  openLesson: (id) => { setView("learn"); courseShowLesson(id, true); }, prepare: prepareTerminalCommand });
 window.LinuxScopeProfiling?.mount($("trace-view"), { demo, enabled: () => profilingEnabled,
   getIdentity: () => { const identity = selectedIdentity(); return { pid: identity.pid, startTicks: identity.start_ticks }; },
   api: (path, body) => api(path.replace(/^\/api\//, ""), body) });

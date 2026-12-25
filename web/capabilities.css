@@ -1,0 +1,11 @@
+.capabilities-panel { padding: 1rem; margin-top: 1rem; border: 1px solid var(--border, #39414c); border-radius: 8px; }
+.capabilities-status, .capabilities-blocker { font-size: .85rem; overflow-wrap: anywhere; }
+.capabilities-check { padding: .8rem 0; border-top: 1px solid var(--border, #39414c); }
+.capabilities-check h4 { display: flex; gap: .8rem; justify-content: space-between; flex-wrap: wrap; }
+.capabilities-state { font-size: .75rem; padding: .15rem .4rem; border: 1px solid currentColor; border-radius: 4px; }
+.capabilities-available { color: #73c9a5; }
+.capabilities-unknown { color: #e4ba72; }
+.capabilities-blocked, .capabilities-unsupported { color: #df9696; }
+.capabilities-evidence { display: grid; grid-template-columns: minmax(100px, 1fr) minmax(0, 3fr); gap: .4rem; font-size: .8rem; }
+.capabilities-evidence dt, .capabilities-evidence dd { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+@media (max-width: 600px) { .capabilities-evidence { grid-template-columns: 1fr; } }

@@ -57,11 +57,14 @@ CDN is required. The optional local terminal embeds Resh UI and Ghostty WASM.
   source/time/scope/window/thresholds, severity filters, collected observations
   and explicit coverage gaps. Empty findings never certify a healthy system.
 - Explicit investigation history in Health: up to 60 in-memory samples / ten
-  minutes, pinned PID/start plus available boot/namespace identity, scoped metric
+  minutes, manual by default or explicitly opted-in periodic sampling,
+  browser-only offline import and evidence-referenced local notes, pinned PID/start plus available boot/namespace identity, scoped metric
   graphs and before/after comparisons. FD retention, memory growth, CPU quota,
   slow-process, disk-full and failed-connection paths separate hypotheses,
   existing Health evidence and next verification. Explicit redacted JSON export
   never includes terminal content or capabilities.
+- Explicit capability diagnostics distinguish installed tools, readable metadata
+  and actual capture usability without starting capture or elevating privileges.
 - Contextual concept drawers and ten guided troubleshooting families: inode
   headroom, blocks/quotas, deleted-open files, FD/OFD limits, memory pressure,
   CPU/load/quota, I/O waits, TCP states, process states and permission failures.
@@ -316,8 +319,14 @@ failure-injection product or substitute for observing the system.
 ### Explicit investigation history and export
 
 In **Health / Warnings**, select an observed process and a symptom, then choose
-**Start history**. **Sample now** retains another Health measurement only when
-requested, at least one second apart; **Stop history** freezes the record.
+**Start history**. Manual is the default: **Sample now** retains another Health
+measurement only when requested, at least one second apart. Alternatively check
+**Opt in to periodic sampling** before Start: interval 1–60 seconds, duration
+between the interval and 600 seconds, and 2–60 samples including the baseline
+(UI defaults: 5 seconds / 60 seconds / 12 samples). One server worker schedules
+from a monotonic clock, skips missed slots and never overlaps history collectors.
+Manual Sample is disabled for that record. **Stop history** cancels scheduled
+work and freezes the record; late in-flight results are discarded.
 Navigation, periodic dashboard refresh and terminal input never add samples.
 **Load retained history** reads the server's existing record without collecting.
 One bounded session is retained in memory, not browser storage or a database;
@@ -330,7 +339,12 @@ Exit/reuse, namespace change or collection failure stops history and discards
 the failed sample. Unknown identities remain explicitly unknown. Measurements
 are non-atomic; Health's source limits and denied/partial coverage still apply.
 Known-local filesystem capacity calls can block, so collection is not a hard
-real-time deadline.
+real-time deadline. Stop cannot interrupt arbitrary blocking filesystem reads;
+restart is rejected while a collector finishes, and shutdown joins owned workers.
+The server sampler can continue while its browser is closed, until its explicit
+bounds, Stop, target exit/identity failure or server shutdown.
+Browser status refresh is GET-only and bounded; a read error pauses it until
+explicit Load, never starts replacement collection or substitutes demo evidence.
 
 Compare an earlier and later sample using exact source/scope/key identity.
 FD/RSS/fault/CPU/socket/PSI/cgroup/filesystem values have source/time context.
@@ -341,7 +355,7 @@ come from Health's measured monotonic windows, never extrapolated between
 snapshots. A changed cgroup or mount scope produces separate series, not a
 cross-scope delta. Graphs and growth alone never establish a leak or cause.
 
-**Export redacted JSON** is an explicit POST and local download. The artifact
+Native **Export redacted JSON** is an explicit POST and local download. The artifact
 includes numeric snapshots, context/lifetime IDs, timestamps, coverage statuses
 and generated hypotheses/verification steps. Supported errno evidence from an
 already frozen matching trace retains its historical timestamp/session reference;
@@ -350,8 +364,26 @@ from history. The export omits paths, hostnames, endpoints,
 commands, environment, raw findings/coverage details, raw traces, terminal content
 and authentication tokens by construction. Review retained PID/start, boot and
 namespace identifiers before sharing. There is no automatic terminal recording,
-upload or unredacted-export switch. Demo export is labeled illustrative and
-uses a synthetic fixed-step comparison model without contacting native APIs.
+upload. **Offline JSON** reads a selected file in the browser only: schema v1,
+at most 8 MiB, 60 samples and 256 metrics per sample, strict keys/types/exact
+decimal identities/numeric values/metric aliases and evidence references.
+Invalid, oversized or command-bearing records are rejected. Import does not
+modify server history or issue native requests; an already opted-in server worker
+may continue. **Return to retained history** restores browser context. Imported
+provenance, completeness and scope claims remain unverified; matching redacted
+aliases are artifact-local, not proof of native scope. No collector, trace,
+command or terminal is reconstructed. Default re-export omits imported prose.
+
+**Manual notes & conclusions** require a selected sample/metric reference.
+They live only in browser memory, are user-authored rather than diagnoses, and
+are omitted from default export. Explicitly checking **include unredacted manual
+notes** adds them to that one local download with a warning; text is not
+automatically sanitized, so review for secrets. No local notes are sent to the
+server. Hypotheses link to real Understand lessons and fixed Resh verification
+commands for the currently reselected PID/start; preparation never executes or
+records terminal input. Offline records cannot prepare commands.
+Demo history uses labeled synthetic manual or bounded timed points, not
+measurements, and never contacts native APIs.
 
 ### Explicit on/off-CPU profiles
 
@@ -381,6 +413,36 @@ off-CPU, and kernel permission. Current Docker validation denied perf_event_open
 and lacked usable scheduler tracefs; successful native stack capture is therefore
 **not verified in that environment**. Parser fixtures and illustrative flamegraphs
 are separate from native results, never a fallback for denial.
+
+Successful native on/off-CPU capture remains **pending**, by explicit choice;
+no VM setup or permission elevation is performed. On an independently prepared,
+compatible Linux environment, run:
+
+```sh
+python3 tests/profiling_verify.py /absolute/path/to/current/linuxscope
+```
+
+This strict verifier needs existing `cc`, `perf`, the initial PID namespace,
+readable scheduler tracepoints and capture/kernel-callchain permissions. It builds
+an owned frame-pointer workload and captures each mode for 3 seconds. PASS requires
+completed capture without losses/unparsed events/byte or sample caps, resolved
+`burn_cpu` frames with at least 20 on-CPU samples, and at least 10 scheduler events,
+100ms blocked time, positive runnable wait and resolved wait/scheduler frames.
+BLOCKED exits 2 for environment/permission restrictions; FAIL exits 1 for
+insufficient evidence. Parser/unit checks do not satisfy these native thresholds.
+
+### Explicit capability diagnostics
+
+In **Timeline / Trace**, **Run diagnostics** performs the read-only, bounded
+`POST /api/capabilities/probe`. Opening/mounting the panel never probes.
+It checks fixed perf/strace/Docker versions, current process namespaces,
+capabilities/seccomp/kernel knobs, tracepoint access and current cgroup-node limits.
+Docker daemon version and the default prepared image use read-only queries.
+Installation, available metadata and actual operation are distinct; unknown or
+blocked capture remains explicit. Image metadata is not attestation or enforcement,
+and current cgroups do not prove a future lab's resources. No capture, ptrace attach,
+namespace entry, mount, install, pull/build, privilege or daemon change is performed.
+Demo diagnostics are explicitly static, never a native fallback.
 
 ### Linux vs macOS
 
@@ -438,23 +500,36 @@ leave the tiny temporary directory; the kernel closes process FDs on exit.
 The four fixed `lab-container` families are `fd-exhaustion`, `zombies`,
 `deleted-open` and `cpu-throttling`. Understand links offer copy/prepare-only
 commands and interpretation checks; no HTTP lab endpoint exists. Install/configure
-Docker with a Linux engine yourself and provide a trusted local Python image.
-The default is `python:3.12-alpine`; if absent, the command fails with setup
-guidance instead of pulling:
+Docker with a Linux engine yourself. The default prepared image is
+`linuxscope-labs:python3.12-v1`; prepare it explicitly from the digest-locked
+`scripts/lab-image/Dockerfile`:
 
 ```sh
-# Optional prerequisite, run explicitly by you:
-docker pull python:3.12-alpine
+# Requires the locked base already local; does not pull:
+node scripts/prepare-lab-image.mjs --allow-build
+# Explicitly allow fetching that one digest-locked base, if needed:
+node scripts/prepare-lab-image.mjs --allow-build --allow-pull
 linuxscope lab-container fd-exhaustion --allow-container --hold 5
 linuxscope lab-container deleted-open --allow-container --hold 5
 ```
 
-`LINUXSCOPE_LAB_IMAGE` selects a trusted already-present image with `python3`.
+The official base is
+`python:3.12.12-alpine3.22@sha256:848ba4413eb897e225159b8fc1b02094576cbae4aa73fc13142608ae2c8c0e32`;
+no extra dependencies or global installation are added. Build metadata can vary;
+runtime resolves an immutable local image ID rather than trusting a mutable tag.
+Retain the pinned base locally: default-image consumers verify its layers,
+environment and recipe against that base before running.
+Opening Understand, copying/preparing a command or running a lab never builds/pulls
+an image. `LINUXSCOPE_LAB_IMAGE` selects a trusted already-present image with `python3`.
 The runner uses a fixed script/entrypoint and a disposable container with no host
 mounts, no network, dropped capabilities, read-only root, private bounded tmpfs,
 PID/memory/CPU limits and a low container-only FD limit. Hold is 0–20 seconds.
 Only owned resources are manipulated; observations and recovery are checked
-inside that container, and exact-ID cleanup is attempted on completion/error.
+inside that container. Host-side evaluation requires actual failure/recovery
+records, inspected safety configuration and confirmed exact-ID removal before
+emitting `event=evaluation,status=passed`; exit zero alone is not proof of a lab.
+Exact-ID cleanup is attempted on completion/error/interruption. An unavailable
+Docker daemon or power loss can prevent cleanup and is not a success.
 These labs do not exhaust the real host, fill host disks, modify host limits,
 record a terminal or claim production diagnosis. Docker itself is privileged
 infrastructure; use it only on a trusted learning machine.
@@ -756,9 +831,12 @@ Include `tests/health-browser.test.mjs` for severity/coverage, all-ten concept/c
 links, keyboard/mobile behavior and stale selected-process response checks.
 Include `tests/investigation.test.mjs`, `tests/learning-browser.test.mjs` and
 `tests/terminal-browser.test.mjs` for history/comparison/redacted download,
-prediction-gated models, prepare-only labs and authenticated terminal isolation.
+periodic scheduling, offline imports/local annotations, prediction-gated models,
+prepare-only labs and authenticated terminal isolation.
 `PLAYWRIGHT_MODULE=/absolute/path/to/playwright/index.mjs node tests/profiling-ui.mjs`
 checks explicit profile initiation, native denial rendering and fixture flamegraphs.
+Use the same variable with `node tests/capabilities-ui.mjs` for explicit-only
+diagnostics, per-check scope and denied/no-fallback behavior.
 These verify frontend behavior with explicit fixtures, not native collector correctness.
 
 An optional Docker stage checks real CLI/HTTP integration using only its own
@@ -774,7 +852,9 @@ docker run --rm --network none --cap-add NET_RAW --cap-add SYS_PTRACE \
 The focused read-only health integration needs no extra capabilities:
 `docker run --rm --network none --entrypoint python3 linuxscope:integration-check tests/health_native.py`.
 
-History integration checks real held-FD/RSS growth and a finite cgroup CPU quota:
+History integration checks real held-FD/RSS growth, finite cgroup CPU quota,
+periodic sample/duration caps, GET/manual separation, stop/restart, target exit
+and prompt shutdown:
 `docker run --rm --network none --cpus 0.5 --memory 512m --entrypoint python3 linuxscope:integration-check tests/investigation_native.py`.
 Profiler lifecycle checks use the current binary explicitly:
 `docker run --rm --network none --entrypoint python3 linuxscope:integration-check tests/profiling_native.py /src/target/release/linuxscope`.
@@ -785,6 +865,11 @@ With a configured Linux Docker engine and trusted pre-existing Python image,
 checks real isolation/threshold/recovery/cleanup. Optional
 `LINUXSCOPE_LAB_NO_PYTHON_IMAGE` and `LINUXSCOPE_LAB_VOLUME_IMAGE` enable the
 missing-entrypoint cleanup and declared-volume rejection cases using your existing images.
+After explicit image preparation, also run
+`LINUXSCOPE_NATIVE_LABS=1 node --test tests/lab-image.test.mjs` for default-image
+measured evaluation/cleanup and rejection of zero-exit or oversized-output
+counterfeit evidence. `python3 tests/profiling_verifier_test.py` checks verifier
+rules only, never establishes native capture success.
 
 The extra tools/capabilities apply only to this owned-target test stage, not the
 default runtime image or a recommendation to elevate the web server.

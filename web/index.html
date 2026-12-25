@@ -10,6 +10,7 @@
   <link rel="stylesheet" href="./style.css">
   <link rel="stylesheet" href="./learning.css">
   <link rel="stylesheet" href="./profiling.css">
+  <link rel="stylesheet" href="./capabilities.css">
   <script src="./demo-data.js" defer></script>
   <script src="./kernel-types-examples.js" defer></script>
   <script src="./health-catalog.js" defer></script>
@@ -20,6 +21,7 @@
   <script src="./course.js" defer></script>
   <script src="./terminal.js" defer></script>
   <script src="./profiling.js" defer></script>
+  <script src="./capabilities.js" defer></script>
   <script src="./app.js" defer></script>
 </head>
 <body>
@@ -230,6 +232,7 @@
       </section>
       <section id="trace-view" hidden aria-label="User kernel timeline and tracing">
         <article class="reading-card"><h3>Follow the layers, not an assumption</h3><p>Resolver configuration describes possible policy, not proof it was used. Syscall evidence can expose a file open, socket creation or send/receive. Match the observed FD/socket endpoints before inspecting candidate packet layers. These observations are not an atomic end-to-end causal trace; NSS/library calls and encrypted DNS are not reconstructed.</p><div class="investigation-controls"><button class="button secondary" data-view="resolver">Inspect resolver policy</button><button class="button secondary" data-view="sockets">Follow socket / FD evidence</button><button class="button secondary" data-view="traffic">Open Traffic / packets</button></div></article>
+        <div id="capabilities-mount"></div>
         <article class="reading-card"><h3>User / kernel boundaries</h3><p>Explicit attachment to initially observed selected threads. strace records syscall entry/return boundaries, not complete kernel internals or user stacks. Syscall wall duration is not CPU time. perf stat reports actual counters, not a chronological syscall trace. Optional tools and kernel policy may deny attachment; no eBPF backend is claimed.</p><div class="investigation-controls"><label>Backend <select id="trace-backend"><option value="strace">strace / syscall timeline</option><option value="perf_stat">perf stat / counters</option></select></label><label>Duration (ms) <input id="trace-duration" type="number" min="100" max="30000" value="2000"></label><label>TIDs (comma-separated, empty = initial threads) <input id="trace-tids" inputmode="numeric"></label><button id="trace-start" class="button">Start trace</button><button id="trace-stop" class="button secondary">Stop</button><button id="trace-poll" class="button secondary">Update session</button></div><p id="trace-status" role="status">No trace started.</p><div id="trace-error" class="error-notice" role="alert" hidden></div></article>
         <div id="trace-report" class="reading-card thread-panel"></div>
       </section>

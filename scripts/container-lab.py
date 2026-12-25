@@ -45,8 +45,10 @@ def fd_exhaustion(seconds):
         for fd in descriptors:
             os.close(fd)
     probe = os.open("/dev/null", os.O_RDONLY)
+    reopened_fd = probe
+    os.fstat(probe)
     os.close(probe)
-    emit("recovered", open_succeeded=True, released=len(descriptors))
+    emit("recovered", open_succeeded=True, released=len(descriptors), reopened_fd=reopened_fd)
 
 
 def zombies(seconds):
@@ -70,7 +72,8 @@ def zombies(seconds):
         waited, status = os.waitpid(child, 0)
     require(waited == child and os.waitstatus_to_exitcode(status) == 23, "unexpected wait status")
     require(not os.path.exists(f"/proc/{child}"), "reaped child still has a proc entry")
-    emit("recovered", wait_exit_status=23, proc_entry_exists=False)
+    emit("recovered", waited_pid=waited, raw_wait_status=status,
+         wait_exit_status=23, proc_entry_exists=False)
 
 
 def deleted_open(seconds):
@@ -95,9 +98,10 @@ def deleted_open(seconds):
         os.fstat(fd)
     except OSError as error:
         require(error.errno == errno.EBADF, "unexpected close result")
+        close_errno = error.errno
     else:
         raise RuntimeError("closed descriptor remained valid")
-    emit("recovered", descriptor_closed=True,
+    emit("recovered", descriptor_closed=True, closed_fd=fd, close_probe_errno=close_errno,
          boundary="close releases this reference; no claim about host disk reclaimed bytes")
 
 
@@ -125,10 +129,14 @@ def cpu_throttling(seconds):
             "CPU workload produced no interval throttling evidence")
     require(cpu / wall < 0.55, "measured CPU exceeded the bounded quota expectation")
     emit("cpu-throttling", quota_us=int(quota), period_us=int(period),
-         wall_seconds=wall, process_cpu_seconds=cpu, interval=delta,
+         wall_seconds=wall, process_cpu_seconds=cpu, interval=delta, before=before, after=after,
          boundary="container-cgroup interval, not individual request attribution")
     hold(seconds)
+    quiet_started, quiet_cpu_started = time.monotonic(), time.process_time()
+    time.sleep(0.6)
     emit("recovered", busy_loop_stopped=True,
+         quiet_wall_seconds=time.monotonic() - quiet_started,
+         quiet_cpu_seconds=time.process_time() - quiet_cpu_started,
          boundary="quota remains in place until disposable container exits")
 
 
@@ -159,8 +167,10 @@ def main():
     families = {"fd-exhaustion": fd_exhaustion, "zombies": zombies,
                 "deleted-open": deleted_open, "cpu-throttling": cpu_throttling}
     require(family in families, "unsupported lab family")
-    emit("started", family=family, uid=os.getuid(), pid=os.getpid(),
+    emit("started", schema=1, family=family, uid=os.getuid(), pid=os.getpid(),
          deadline_seconds=seconds + 12, native=True, active_non_loopback_interfaces=active)
+    # Reserve an inspection window even for --hold 0; the host checks actual Docker controls.
+    time.sleep(1)
     families[family](seconds)
     emit("complete", family=family)
 

@@ -1,6 +1,6 @@
 use crate::{
-    FD_EXPLANATION, binary, boot, collector, cpu, health, investigation, kernel_types, memory,
-    profiling, resolver, storage, tracing, traffic,
+    FD_EXPLANATION, binary, boot, capabilities, collector, cpu, health, investigation,
+    kernel_types, memory, profiling, resolver, storage, tracing, traffic,
 };
 use anyhow::{Result, bail};
 use axum::{
@@ -481,6 +481,10 @@ async fn profile_stop(State(state): State<Arc<AppState>>, Json(_): Json<Empty>) 
     collect_json(move || state.profiling.stop()).await
 }
 
+async fn capabilities_probe(Json(_): Json<Empty>) -> Response {
+    collect_json(capabilities::probe).await
+}
+
 async fn collect_json<T: serde::Serialize + Send + 'static>(
     collect: impl FnOnce() -> Result<T> + Send + 'static,
 ) -> Response {
@@ -614,6 +618,24 @@ fn configured_router(state: Arc<AppState>) -> Router {
                 (
                     [(header::CONTENT_TYPE, "text/javascript; charset=utf-8")],
                     include_str!("../web/profiling.js"),
+                )
+            }),
+        )
+        .route(
+            "/capabilities.js",
+            get(|| async {
+                (
+                    [(header::CONTENT_TYPE, "text/javascript; charset=utf-8")],
+                    include_str!("../web/capabilities.js"),
+                )
+            }),
+        )
+        .route(
+            "/capabilities.css",
+            get(|| async {
+                (
+                    [(header::CONTENT_TYPE, "text/css; charset=utf-8")],
+                    include_str!("../web/capabilities.css"),
                 )
             }),
         )
@@ -772,6 +794,7 @@ fn configured_router(state: Arc<AppState>) -> Router {
         .route("/api/investigation/sample", post(investigation_sample))
         .route("/api/investigation/stop", post(investigation_stop))
         .route("/api/investigation/export", post(investigation_export))
+        .route("/api/capabilities/probe", post(capabilities_probe))
         .route("/api/profile", get(profile_report))
         .route("/api/profile/start", post(profile_start))
         .route("/api/profile/stop", post(profile_stop))
@@ -881,15 +904,23 @@ pub fn run(options: WebOptions) -> Result<()> {
                 address
             );
             let shutdown_terminal = terminal.clone();
+            let shutdown_state = Arc::clone(&state);
             let served = axum::serve(listener, app)
                 .with_graceful_shutdown(async move {
                     wait_for_shutdown().await;
+                    let history_shutdown = tokio::task::spawn_blocking(move || shutdown_state.investigation.shutdown());
                     if let Some(service) = shutdown_terminal { service.shutdown().await; }
+                    match history_shutdown.await {
+                        Ok(Ok(())) => {},
+                        Ok(Err(error)) => eprintln!("History shutdown failed: {error:#}"),
+                        Err(error) => eprintln!("History shutdown task failed: {error}"),
+                    }
                 })
                 .await;
             if let Some(service) = terminal { service.shutdown().await; }
             served?;
             tokio::task::spawn_blocking(move || {
+                let investigation = state.investigation.shutdown();
                 let capture = state.capture.poll().and_then(|view| {
                     if view.is_some() { state.capture.stop().map(|_| ()) } else { Ok(()) }
                 });
@@ -899,6 +930,7 @@ pub fn run(options: WebOptions) -> Result<()> {
                 let profiling = state.profiling.snapshot().and_then(|view| {
                     if view.is_some() { state.profiling.stop().map(|_| ()) } else { Ok(()) }
                 });
+                investigation?;
                 capture?;
                 tracing?;
                 profiling?;

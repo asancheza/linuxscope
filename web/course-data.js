@@ -969,6 +969,22 @@ window.LinuxScopeCourse = {
         correct: 0, reason: "Quota, actual throttling delta and controlled workload are aligned. They are not attribution to arbitrary requests or other workloads." },
     },
   };
+  catalog.labPreparation = {
+    image: "linuxscope-labs:python3.12-v1",
+    base: "python:3.12.12-alpine3.22@sha256:848ba4413eb897e225159b8fc1b02094576cbae4aa73fc13142608ae2c8c0e32",
+    localCommand: "node scripts/prepare-lab-image.mjs --allow-build",
+    fetchCommand: "node scripts/prepare-lab-image.mjs --allow-build --allow-pull",
+    note: "From the LinuxScope checkout, prepare once explicitly. The first command requires the digest-locked base already local; the second explicitly permits fetching only that base. Neither opening Understand nor starting a lab builds or pulls an image. Preparation checks the runtime version and config-only filesystem layers, not lab failures.",
+  };
+  for (const [id, criteria] of [
+    ["fd-exhaustion", ["Actual EMFILE=24 at FD63 with limit64", "Opened/released counts agree; a new FD below64 opens after recovery"]],
+    ["zombies", ["The same child is observed in Z and returned by waitpid", "Raw wait status decodes to23; that child's proc entry is absent"]],
+    ["deleted-open", ["nlink0, pathname absent, 1MiB object still reads L", "The same closed FD rejects fstat with EBADF=9; no claim of host disk reclamation"]],
+    ["cpu-throttling", ["0.25 quota, at least3s busy interval, raw cpu.stat differences match positive throttling deltas", "Busy CPU/wall below0.55; a subsequent measured quiet interval has CPU/wall below0.1"]],
+  ]) {
+    catalog.labs[id].evaluation = criteria;
+    catalog.labs[id].steps.push("Require the CLI's final evaluation/status=passed after host-side evidence checks, inspected Docker safety settings and verified exact-ID removal. Container exit0 or complete alone is insufficient; missing or contradictory evidence fails evaluation.");
+  }
   for (const id of ["syscalls-errors", "fd-ofd-inode"]) lessons.get(id).labs = ["fd-exhaustion"];
   for (const id of ["states-signals", "zombies-orphans-reaping"]) lessons.get(id).labs = ["zombies"];
   lessons.get("paths-unlink").labs = ["deleted-open"];

@@ -101,11 +101,66 @@ for line in sys.stdin:
         assert exported["identity"] == after["identity"]
         assert all("scope" not in m and "source" not in m for s in exported["samples"] for m in s["metrics"])
         assert directory not in json.dumps(exported)
+        if os.environ.get("LINUXSCOPE_EXPORT_TEST_PATH"):
+            Path(os.environ["LINUXSCOPE_EXPORT_TEST_PATH"]).write_text(json.dumps(exported))
         request("/api/investigation/stop", {})
         for symptom in ["memory_growth", "cpu_quota", "slow_process", "disk_full", "failed_connection"]:
             report = request("/api/investigation/start", {**body, "symptom": symptom})
             assert report["hypotheses"] and report["hypotheses"][0]["next_verification"]
             request("/api/investigation/stop", {})
+        periodic = {"interval_ms": 1000, "duration_ms": 5000, "max_samples": 3}
+        started = request("/api/investigation/start", {**body, "periodic": periodic})
+        assert started["periodic"] == periodic and len(started["samples"]) == 1
+        request("/api/investigation/sample", {}, 422)
+        for _ in range(10):
+            assert len(request("/api/investigation")["samples"]) == 1, "GET must not collect"
+        until = time.monotonic() + 6
+        while time.monotonic() < until:
+            bounded = request("/api/investigation")
+            if bounded["status"] == "stopped":
+                break
+            time.sleep(0.1)
+        assert bounded["status"] == "stopped" and len(bounded["samples"]) == 3, bounded
+        assert all(a["elapsed_ms"] < b["elapsed_ms"] for a, b in zip(bounded["samples"], bounded["samples"][1:]))
+        assert request("/api/investigation/export", {})["periodic"] == periodic
+        request("/api/investigation/start", {**body, "periodic": {**periodic, "duration_ms": 1000}})
+        time.sleep(1.1)
+        deadline = request("/api/investigation")
+        assert deadline["status"] == "stopped" and len(deadline["samples"]) == 1, deadline
+        request("/api/investigation/start", {**body, "periodic": periodic})
+        stopped = request("/api/investigation/stop", {})
+        time.sleep(1.2)
+        assert request("/api/investigation")["samples"] == stopped["samples"]
+        request("/api/investigation/start", body)
+        request("/api/investigation/stop", {})
+        # Selected process exit must cancel a periodic worker without another POST.
+        request("/api/investigation/start", {**body, "periodic": periodic})
+        stop(target)
+        time.sleep(1.3)
+        exited = request("/api/investigation")
+        assert exited["status"] == "stopped" and len(exited["samples"]) == 1, exited
+        # Shutdown cancels a long-waiting worker rather than waiting for its slot.
+        self_ticks = Path(f"/proc/{web.pid}/stat").read_text().rsplit(")", 1)[1].split()[19]
+        request("/api/investigation/start", {"pid": web.pid, "start_ticks": self_ticks, "symptom": "memory_growth",
+                "periodic": {"interval_ms": 60000, "duration_ms": 600000, "max_samples": 60}})
+        shutdown_started = time.monotonic()
+        stop(web)
+        assert time.monotonic() - shutdown_started < 5
+        print("Native periodic history: GET/manual separation, exact sample/deadline caps, monotonic elapsed, stop/restart, exited-target cancellation and prompt shutdown passed.")
+        # The original manual exit guard is also exercised on an owned short-lived target.
+        target = subprocess.Popen(["python3", "-c", "import time; time.sleep(30)"])
+        with socket.socket() as sock:
+            sock.bind(("127.0.0.1", 0))
+            port = sock.getsockname()[1]
+        base = f"http://127.0.0.1:{port}"
+        web = subprocess.Popen([BINARY, "web", "--listen", f"127.0.0.1:{port}", "--storage-root", directory], stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True)
+        for _ in range(50):
+            try:
+                request("/api/investigation")
+                break
+            except urllib.error.URLError:
+                time.sleep(0.1)
+        body = {"pid": target.pid, "start_ticks": Path(f"/proc/{target.pid}/stat").read_text().rsplit(")", 1)[1].split()[19], "symptom": "fd_leak"}
         request("/api/investigation/start", body)
         stop(target)
         time.sleep(1.1)

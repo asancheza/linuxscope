@@ -462,3 +462,8 @@ dialog::backdrop { background: #00000066; backdrop-filter: blur(3px); }
 .investigation-hypothesis { border-top: 1px solid var(--line); padding: 12px 0; }
 .investigation-panel td { white-space: normal; overflow-wrap: anywhere; min-width: 90px; }
 .investigation-panel #investigation-status { overflow-wrap: anywhere; }
+.investigation-controls input[type=number] { max-width: 110px; }
+.investigation-annotations textarea { display: block; width: 100%; min-height: 80px; margin: 10px 0; resize: vertical; color: var(--text); background: var(--panel); }
+.investigation-annotations select { max-width: 100%; }
+.investigation-panel input[type=file] { width: 100%; max-width: 300px; }
+.investigation-panel #investigation-notes { overflow-wrap: anywhere; }

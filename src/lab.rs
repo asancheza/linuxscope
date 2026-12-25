@@ -1,6 +1,10 @@
 use anyhow::{Context, Result, bail};
 
+mod evaluation;
+
 const CONTAINER_SCRIPT: &str = include_str!("../scripts/container-lab.py");
+const PREPARED_IMAGE: &str = "linuxscope-labs:python3.12-v1";
+const IMAGE_RECIPE: &str = include_str!("../scripts/lab-image/Dockerfile");
 const FAMILIES: &[&str] = &["fd-exhaustion", "zombies", "deleted-open", "cpu-throttling"];
 
 #[cfg(unix)]
@@ -51,6 +55,7 @@ impl Drop for LabSignals {
 
 /// Explicit CLI-only workloads; never register this function with the read-only HTTP API.
 pub fn run_container(family: &str, hold_seconds: u64, allow_container: bool) -> Result<()> {
+    use std::io::Read;
     use std::process::{Command, Stdio};
     use std::time::{Duration, Instant};
 
@@ -73,17 +78,22 @@ pub fn run_container(family: &str, hold_seconds: u64, allow_container: bool) -> 
     );
     let image = match std::env::var("LINUXSCOPE_LAB_IMAGE") {
         Ok(image) => image,
-        Err(std::env::VarError::NotPresent) => "python:3.12-alpine".into(),
+        Err(std::env::VarError::NotPresent) => PREPARED_IMAGE.into(),
         Err(error) => return Err(error).context("invalid LINUXSCOPE_LAB_IMAGE"),
     };
     anyhow::ensure!(
         !image.is_empty() && !image.starts_with('-') && !image.chars().any(char::is_whitespace),
         "LINUXSCOPE_LAB_IMAGE must name one trusted local image"
     );
-    let image_volumes = docker_output(&["image", "inspect", &image, "--format", "{{json .Config.Volumes}}"])
-        .with_context(|| format!("required local image {image} is missing; no image was pulled. Prepare python:3.12-alpine yourself, or explicitly set LINUXSCOPE_LAB_IMAGE to a trusted local Linux image with python3"))?;
-    let volumes: serde_json::Value =
-        serde_json::from_str(image_volumes.trim()).context("reading declared image volumes")?;
+    let metadata = docker_output(&["image", "inspect", &image, "--format", "{{json .}}"])
+        .with_context(|| format!("required local image {image} is missing; no image was pulled. From the checkout, explicitly run: node scripts/prepare-lab-image.mjs --allow-build (add --allow-pull only to fetch its locked base). LINUXSCOPE_LAB_IMAGE is a trusted-local-image override, not an image attestation"))?;
+    let metadata: serde_json::Value =
+        serde_json::from_str(metadata.trim()).context("reading local image metadata")?;
+    let image_id = metadata["Id"]
+        .as_str()
+        .context("missing immutable local image ID")?;
+    anyhow::ensure!(metadata["Os"] == "linux", "lab image must target Linux");
+    let volumes = &metadata["Config"]["Volumes"];
     anyhow::ensure!(
         volumes.is_null()
             || volumes
@@ -91,6 +101,42 @@ pub fn run_container(family: &str, hold_seconds: u64, allow_container: bool) -> 
                 .is_some_and(|entries| entries.is_empty()),
         "lab images must not declare volumes; no host or persistent volume mounts are allowed"
     );
+    if image == PREPARED_IMAGE {
+        let base = IMAGE_RECIPE
+            .lines()
+            .next()
+            .and_then(|line| line.strip_prefix("FROM "))
+            .context("missing digest-locked lab base")?;
+        let parent = docker_output(&["image", "inspect", base, "--format", "{{json .}}"]).context(
+            "locked lab base is unavailable locally; rerun explicit preparation, never auto-pull",
+        )?;
+        let parent: serde_json::Value = serde_json::from_str(&parent)?;
+        anyhow::ensure!(
+            metadata["Config"]["Labels"]["org.linuxscope.lab.base"] == base
+                && metadata["Config"]["Labels"]["org.linuxscope.lab.schema"] == "1"
+                && metadata["RootFS"]["Layers"] == parent["RootFS"]["Layers"],
+            "prepared image disagrees with locked base layers/recipe; rerun explicit preparation"
+        );
+        let mut expected = parent["Config"]["Env"]
+            .as_array()
+            .context("missing locked base environment")?
+            .clone();
+        for setting in ["PYTHONDONTWRITEBYTECODE=1", "PYTHONUNBUFFERED=1"] {
+            expected.retain(|entry| {
+                entry
+                    .as_str()
+                    .is_none_or(|value| value.split('=').next() != setting.split('=').next())
+            });
+            expected.push(serde_json::json!(setting));
+        }
+        let actual = metadata["Config"]["Env"]
+            .as_array()
+            .context("missing prepared environment")?;
+        anyhow::ensure!(
+            actual.len() == expected.len() && expected.iter().all(|entry| actual.contains(entry)),
+            "prepared image environment disagrees with the locked recipe"
+        );
+    }
     #[cfg(unix)]
     let _signals = LabSignals::install()?;
     let cid_dir = tempfile::tempdir().context("creating private container-ID directory")?;
@@ -126,7 +172,7 @@ pub fn run_container(family: &str, hold_seconds: u64, allow_container: bool) -> 
         "org.linuxscope.disposable-lab=true",
         "--entrypoint",
         "python3",
-        &image,
+        image_id,
         "-u",
         "-c",
         CONTAINER_SCRIPT,
@@ -135,16 +181,43 @@ pub fn run_container(family: &str, hold_seconds: u64, allow_container: bool) -> 
     ]);
     println!("Native disposable Linux lab: {family}.");
     println!("No host mounts, network, root, capabilities or arbitrary workload commands.");
+    println!("Local image {image} resolved to {image_id}; no build or pull on lab start.");
+    println!(
+        "Evaluation requires inspected isolation, ordered failure/recovery evidence, and exact-ID removal; exit 0 alone is insufficient."
+    );
     println!(
         "Container PIDs printed below are namespace-local. docker top PIDs belong to the Linux engine, not necessarily your desktop host."
     );
     // A single run lets Docker own startup cleanup; no separate unstarted-container phase.
     let mut child = command
         .stdin(Stdio::null())
-        .stdout(Stdio::inherit())
+        .stdout(Stdio::piped())
         .stderr(Stdio::inherit())
         .spawn()
         .context("starting disposable lab container")?;
+    let mut pipe = child
+        .stdout
+        .take()
+        .context("missing container evidence stream")?;
+    let (sender, receiver) = std::sync::mpsc::sync_channel(8);
+    // Bounded in-memory backpressure: hostile output cannot fill a host capture file.
+    let reader_thread = std::thread::spawn(move || {
+        let mut chunk = [0u8; 8192];
+        loop {
+            match pipe.read(&mut chunk) {
+                Ok(0) => return,
+                Ok(length) => {
+                    if sender.send(Ok(chunk[..length].to_vec())).is_err() {
+                        return;
+                    }
+                }
+                Err(error) => {
+                    let _ = sender.send(Err(error));
+                    return;
+                }
+            }
+        }
+    });
     let mut cleanup = ContainerCleanup {
         id: None,
         removed: false,
@@ -152,6 +225,8 @@ pub fn run_container(family: &str, hold_seconds: u64, allow_container: bool) -> 
     #[cfg(unix)]
     let mut forwarded_interrupt = false;
     let deadline = Instant::now() + Duration::from_secs(hold_seconds + 25);
+    let mut evidence = Vec::new();
+    let mut safety = None;
     let result = loop {
         if cleanup.id.is_none() {
             match std::fs::read_to_string(&cid_file) {
@@ -174,6 +249,25 @@ pub fn run_container(family: &str, hold_seconds: u64, allow_container: bool) -> 
                 Err(error) => return Err(error).context("reading owned container ID"),
             }
         }
+        if safety.is_none()
+            && let Some(id) = &cleanup.id
+        {
+            safety = Some(
+                docker_output(&["inspect", id, "--format", "{{json .}}"])
+                    .and_then(|text| {
+                        serde_json::from_str(&text).context("reading actual container settings")
+                    })
+                    .and_then(|config| evaluation::safety(&config, image_id)),
+            );
+        }
+        if let Err(error) = receiver
+            .try_iter()
+            .try_for_each(|chunk| forward_evidence(chunk, &mut evidence))
+        {
+            let _ = child.kill();
+            let _ = child.wait();
+            break Err(error);
+        }
         #[cfg(unix)]
         if LAB_INTERRUPTED.load(std::sync::atomic::Ordering::Relaxed) && !forwarded_interrupt {
             // Docker forwards termination to its own workload and removes startup failures.
@@ -187,6 +281,12 @@ pub fn run_container(family: &str, hold_seconds: u64, allow_container: bool) -> 
             forwarded_interrupt = true;
         }
         if let Some(status) = child.try_wait().context("waiting for lab container")? {
+            if let Err(error) = receiver
+                .iter()
+                .try_for_each(|chunk| forward_evidence(chunk, &mut evidence))
+            {
+                break Err(error);
+            }
             break if status.success() {
                 Ok(())
             } else {
@@ -204,6 +304,10 @@ pub fn run_container(family: &str, hold_seconds: u64, allow_container: bool) -> 
         }
         std::thread::sleep(Duration::from_millis(50));
     };
+    drop(receiver);
+    reader_thread
+        .join()
+        .map_err(|_| anyhow::anyhow!("container evidence reader failed"))?;
     cleanup.remove()?;
     #[cfg(unix)]
     anyhow::ensure!(
@@ -211,7 +315,31 @@ pub fn run_container(family: &str, hold_seconds: u64, allow_container: bool) -> 
         "container lab interrupted; owned container cleanup completed"
     );
     result?;
+    safety.context("evaluation cannot pass without inspecting the exact owned container")??;
+    anyhow::ensure!(
+        cleanup.id.is_some() && cleanup.removed,
+        "evaluation requires exact-ID removal"
+    );
+    let report = evaluation::evidence(
+        family,
+        hold_seconds,
+        std::str::from_utf8(&evidence).context("lab evidence is not UTF-8")?,
+    )
+    .context("lab result evaluation failed; exit 0 is not sufficient")?;
+    println!("{report}");
     println!("Disposable container removed; no host failure was injected.");
+    Ok(())
+}
+
+fn forward_evidence(chunk: std::io::Result<Vec<u8>>, capture: &mut Vec<u8>) -> Result<()> {
+    use std::io::Write;
+    let chunk = chunk.context("reading container evidence")?;
+    anyhow::ensure!(
+        capture.len() + chunk.len() <= 262144,
+        "lab evidence exceeded the 256 KiB limit"
+    );
+    std::io::stdout().write_all(&chunk)?;
+    capture.extend(chunk);
     Ok(())
 }
 
@@ -262,16 +390,23 @@ impl ContainerCleanup {
             return Ok(());
         };
         // --rm may already have removed our exact container after normal completion.
-        match docker_output(&["rm", "--force", id]) {
-            Ok(_) => {
+        if let Err(error) = docker_output(&["rm", "--force", id])
+            && !error
+                .to_string()
+                .to_lowercase()
+                .contains("no such container")
+        {
+            return Err(error).context(format!("cleanup failed for owned container {id}"));
+        }
+        match docker_output(&["inspect", id]) {
+            Err(error) if error.to_string().to_lowercase().contains("no such object") => {
                 self.removed = true;
                 Ok(())
             }
-            Err(error) if error.to_string().contains("No such container") => {
-                self.removed = true;
-                Ok(())
+            Err(error) => {
+                Err(error).context(format!("cannot verify removal of owned container {id}"))
             }
-            Err(error) => Err(error).context(format!("cleanup failed for owned container {id}")),
+            Ok(_) => bail!("owned container {id} still exists after cleanup"),
         }
     }
 }

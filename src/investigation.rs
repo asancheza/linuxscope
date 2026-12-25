@@ -4,7 +4,8 @@ use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::BTreeMap,
-    sync::Mutex,
+    sync::{Arc, Condvar, Mutex},
+    thread::{self, JoinHandle},
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
@@ -28,6 +29,29 @@ pub struct StartOptions {
     pub pid: u32,
     pub start_ticks: String,
     pub symptom: Symptom,
+    pub periodic: Option<PeriodicOptions>,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct PeriodicOptions {
+    pub interval_ms: u64,
+    pub duration_ms: u64,
+    pub max_samples: usize,
+}
+
+impl PeriodicOptions {
+    fn validate(&self) -> Result<()> {
+        if !(1000..=60_000).contains(&self.interval_ms)
+            || !(self.interval_ms..=600_000).contains(&self.duration_ms)
+            || !(2..=MAX_SAMPLES).contains(&self.max_samples)
+        {
+            bail!(
+                "Periodic history requires interval 1000..60000ms, duration interval..600000ms and 2..60 samples."
+            );
+        }
+        Ok(())
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -91,16 +115,26 @@ pub struct Report {
     pub samples: Vec<Sample>,
     pub hypotheses: Vec<Hypothesis>,
     pub limits: serde_json::Value,
+    pub periodic: Option<PeriodicOptions>,
 }
 
 struct Session {
     started: Instant,
+    last_collection_started: Instant,
+    collecting: bool,
     report: Report,
 }
 
 #[derive(Default)]
-pub struct InvestigationManager {
+struct Core {
     session: Mutex<Option<Session>>,
+    wake: Condvar,
+}
+
+#[derive(Default)]
+pub struct InvestigationManager {
+    core: Arc<Core>,
+    worker: Mutex<Option<JoinHandle<()>>>,
 }
 
 impl InvestigationManager {
@@ -113,15 +147,36 @@ impl InvestigationManager {
         options: StartOptions,
         trace: Option<&crate::tracing::TraceReport>,
     ) -> Result<Report> {
-        let mut guard = self
-            .session
+        if let Some(periodic) = &options.periodic {
+            periodic.validate()?;
+        }
+        let mut worker = self
+            .worker
             .lock()
-            .map_err(|_| anyhow::anyhow!("investigation lock poisoned"))?;
-        if let Some(session) = guard.as_mut() {
-            expire(session);
-            if session.report.status == "active" {
-                bail!("Stop the active investigation before replacing its history.");
+            .map_err(|_| anyhow::anyhow!("investigation worker lock poisoned"))?;
+        {
+            let mut guard = self
+                .core
+                .session
+                .lock()
+                .map_err(|_| anyhow::anyhow!("investigation lock poisoned"))?;
+            if let Some(session) = guard.as_mut() {
+                expire(session);
+                if session.collecting {
+                    bail!(
+                        "Previous history collection is still finishing; wait before restarting."
+                    );
+                }
+                if session.report.status == "active" {
+                    bail!("Stop the active investigation before replacing its history.");
+                }
             }
+            self.core.wake.notify_all();
+        }
+        if let Some(previous) = worker.take() {
+            previous
+                .join()
+                .map_err(|_| anyhow::anyhow!("investigation worker panicked"))?;
         }
         let started = Instant::now();
         let started_unix_ms = now()?;
@@ -142,7 +197,11 @@ impl InvestigationManager {
         if context(options.pid)? != (identity.boot_id.clone(), identity.mount_namespace.clone()) {
             bail!("Boot or mount namespace changed during collection; sample discarded.");
         }
-        let sample = project(health, 0, elapsed(started))?;
+        let elapsed_ms = elapsed(started);
+        if elapsed_ms >= options.periodic.as_ref().map_or(600000, |p| p.duration_ms) {
+            bail!("Initial collection exceeded the history duration; no new record retained.");
+        }
+        let sample = project(health, 0, elapsed_ms)?;
         let report = Report {
             schema_version: 1,
             identity,
@@ -153,100 +212,64 @@ impl InvestigationManager {
             hypotheses: hypotheses(options.symptom, &sample),
             samples: vec![sample],
             limits: serde_json::json!({
-                "max_samples": MAX_SAMPLES, "max_duration_ms": 600000, "min_sample_spacing_ms": 1000,
-                "max_metrics_per_sample": MAX_METRICS, "collection": "Explicit Start and Sample only; no background thread or persistent database.",
+                "max_samples": options.periodic.as_ref().map_or(MAX_SAMPLES, |p| p.max_samples),
+                "max_duration_ms": options.periodic.as_ref().map_or(600000, |p| p.duration_ms), "min_sample_spacing_ms": 1000,
+                "max_metrics_per_sample": MAX_METRICS, "collection": "Manual by default; periodic sampling requires explicit Start opt-in. Monotonic schedule, missed slots skipped, no overlapping history collectors or dashboard-refresh samples. In-flight reads may finish after Stop but are discarded.",
                 "comparison": "Same identity and exact source/scope/key only. Counter decreases are resets, not negative activity. Rates are the existing Health monotonic measurement windows, not rates inferred between snapshots."
             }),
+            periodic: options.periodic,
         };
+        let mut guard = self
+            .core
+            .session
+            .lock()
+            .map_err(|_| anyhow::anyhow!("investigation lock poisoned"))?;
         *guard = Some(Session {
             started,
+            last_collection_started: started,
+            collecting: false,
             report: report.clone(),
         });
+        drop(guard);
+        if let Some(periodic) = report.periodic.clone() {
+            let core = Arc::clone(&self.core);
+            let frozen_trace = trace.cloned();
+            match thread::Builder::new()
+                .name("linuxscope-history".into())
+                .spawn(move || {
+                    periodic_worker(core, started, periodic, frozen_trace);
+                }) {
+                Ok(handle) => *worker = Some(handle),
+                Err(error) => {
+                    drop(worker);
+                    self.shutdown()?;
+                    bail!("Unable to start periodic investigation worker: {error}");
+                }
+            }
+        }
         Ok(report)
     }
 
     pub fn snapshot(&self) -> Result<Option<Report>> {
         let mut guard = self
+            .core
             .session
             .lock()
             .map_err(|_| anyhow::anyhow!("investigation lock poisoned"))?;
         if let Some(session) = guard.as_mut() {
             expire(session);
         }
+        self.core.wake.notify_all();
         Ok(guard.as_ref().map(|session| session.report.clone()))
     }
 
     pub fn sample(&self, trace: Option<&crate::tracing::TraceReport>) -> Result<Report> {
-        let mut guard = self
-            .session
-            .lock()
-            .map_err(|_| anyhow::anyhow!("investigation lock poisoned"))?;
-        let session = guard.as_mut().context("Start an investigation first.")?;
-        expire(session);
-        if session.report.status != "active" {
-            bail!("Investigation stopped; start a new bounded history explicitly.");
-        }
-        if elapsed(session.started)
-            - session
-                .report
-                .samples
-                .last()
-                .context("missing baseline")?
-                .elapsed_ms
-            < 1000
-        {
-            bail!("Wait at least one second between retained samples.");
-        }
-        let collected = (|| {
-            let pid = session.report.identity.process.pid;
-            let before = context(pid)?;
-            if before
-                != (
-                    session.report.identity.boot_id.clone(),
-                    session.report.identity.mount_namespace.clone(),
-                )
-            {
-                bail!("Boot or mount namespace changed before collection; sample discarded.");
-            }
-            let health = collect(pid, trace)?;
-            let after = context(pid)?;
-            let identity = Identity {
-                process: health
-                    .target
-                    .as_ref()
-                    .context("process evidence unavailable")?
-                    .clone(),
-                boot_id: after.0,
-                mount_namespace: after.1,
-            };
-            if identity != session.report.identity {
-                bail!("Process lifetime, boot or namespace changed; sample discarded.");
-            }
-            let sample = project(
-                health,
-                session.report.samples.len(),
-                elapsed(session.started),
-            )?;
-            Ok::<_, anyhow::Error>(sample)
-        })();
-        match collected {
-            Ok(sample) => {
-                session.report.hypotheses = hypotheses(session.report.symptom, &sample);
-                session.report.samples.push(sample);
-                expire(session);
-                Ok(session.report.clone())
-            }
-            Err(error) => {
-                session.report.status = "stopped".into();
-                session.report.stop_reason =
-                    Some(format!("Collection failed; no sample retained: {error:#}"));
-                Err(error)
-            }
-        }
+        sample_core(&self.core, trace, false)
     }
 
     pub fn stop(&self) -> Result<Report> {
         let mut guard = self
+            .core
             .session
             .lock()
             .map_err(|_| anyhow::anyhow!("investigation lock poisoned"))?;
@@ -254,15 +277,201 @@ impl InvestigationManager {
         expire(session);
         if session.report.status == "active" {
             session.report.status = "stopped".into();
-            session.report.stop_reason = Some("Stopped explicitly.".into());
+            session.report.stop_reason = Some(
+                "Stopped explicitly; pending schedule cancelled and in-flight results discarded."
+                    .into(),
+            );
         }
+        self.core.wake.notify_all();
         Ok(session.report.clone())
+    }
+
+    pub fn shutdown(&self) -> Result<()> {
+        let mut worker = self
+            .worker
+            .lock()
+            .map_err(|_| anyhow::anyhow!("investigation worker lock poisoned"))?;
+        {
+            let mut guard = self
+                .core
+                .session
+                .lock()
+                .map_err(|_| anyhow::anyhow!("investigation lock poisoned"))?;
+            if let Some(session) = guard.as_mut()
+                && session.report.status == "active"
+            {
+                session.report.status = "stopped".into();
+                session.report.stop_reason = Some("Server shutdown; sampling cancelled.".into());
+            }
+            self.core.wake.notify_all();
+        }
+        if let Some(handle) = worker.take() {
+            handle
+                .join()
+                .map_err(|_| anyhow::anyhow!("investigation worker panicked"))?;
+        }
+        Ok(())
     }
 
     pub fn export(&self) -> Result<serde_json::Value> {
         let report = self.snapshot()?.context("No investigation to export.")?;
         Ok(redacted_export(&report))
     }
+}
+
+impl Drop for InvestigationManager {
+    fn drop(&mut self) {
+        if let Err(error) = self.shutdown() {
+            eprintln!("Investigation shutdown failed: {error:#}");
+        }
+    }
+}
+
+fn sample_core(
+    core: &Core,
+    trace: Option<&crate::tracing::TraceReport>,
+    periodic: bool,
+) -> Result<Report> {
+    let mut guard = core
+        .session
+        .lock()
+        .map_err(|_| anyhow::anyhow!("investigation lock poisoned"))?;
+    let session = guard.as_mut().context("Start an investigation first.")?;
+    expire(session);
+    if session.report.status != "active" {
+        bail!("Investigation stopped; start a new bounded history explicitly.");
+    }
+    if session.report.periodic.is_some() != periodic {
+        bail!("Periodic history owns its sampling schedule; manual Sample is disabled.");
+    }
+    if session.collecting {
+        bail!("A history collection is already in flight.");
+    }
+    let too_soon = if periodic {
+        session.last_collection_started.elapsed() < Duration::from_millis(1000)
+    } else {
+        elapsed(session.started).saturating_sub(
+            session
+                .report
+                .samples
+                .last()
+                .context("missing baseline")?
+                .elapsed_ms,
+        ) < 1000
+    };
+    if too_soon {
+        bail!("Wait at least one second between retained samples.");
+    }
+    session.collecting = true;
+    session.last_collection_started = Instant::now();
+    let started = session.started;
+    let expected = session.report.identity.clone();
+    let index = session.report.samples.len();
+    drop(guard);
+    let collected = (|| {
+        let pid = expected.process.pid;
+        let before = context(pid)?;
+        if before != (expected.boot_id.clone(), expected.mount_namespace.clone()) {
+            bail!("Boot or mount namespace changed before collection; sample discarded.");
+        }
+        let health = collect(pid, trace)?;
+        let after = context(pid)?;
+        let identity = Identity {
+            process: health
+                .target
+                .as_ref()
+                .context("process evidence unavailable")?
+                .clone(),
+            boot_id: after.0,
+            mount_namespace: after.1,
+        };
+        if identity != expected {
+            bail!("Process lifetime, boot or namespace changed; sample discarded.");
+        }
+        let sample = project(health, index, elapsed(started))?;
+        Ok::<_, anyhow::Error>(sample)
+    })();
+    let mut guard = core
+        .session
+        .lock()
+        .map_err(|_| anyhow::anyhow!("investigation lock poisoned"))?;
+    let session = guard
+        .as_mut()
+        .context("Investigation no longer retained.")?;
+    session.collecting = false;
+    expire(session);
+    if session.report.status != "active" {
+        bail!("Investigation stopped during collection; result discarded.");
+    }
+    match collected {
+        Ok(sample) => {
+            session.report.hypotheses = hypotheses(session.report.symptom, &sample);
+            session.report.samples.push(sample);
+            expire(session);
+            Ok(session.report.clone())
+        }
+        Err(error) => {
+            session.report.status = "stopped".into();
+            session.report.stop_reason =
+                Some(format!("Collection failed; no sample retained: {error:#}"));
+            Err(error)
+        }
+    }
+}
+
+fn periodic_worker(
+    core: Arc<Core>,
+    started: Instant,
+    options: PeriodicOptions,
+    trace: Option<crate::tracing::TraceReport>,
+) {
+    let period = Duration::from_millis(options.interval_ms);
+    let mut next = started + period;
+    loop {
+        let Ok(mut guard) = core.session.lock() else {
+            eprintln!("Investigation worker lock poisoned");
+            return;
+        };
+        let Some(session) = guard.as_mut() else {
+            return;
+        };
+        expire(session);
+        if session.report.status != "active" {
+            return;
+        }
+        let deadline = started + Duration::from_millis(options.duration_ms);
+        let wait = next.min(deadline).saturating_duration_since(Instant::now());
+        if !wait.is_zero() {
+            match core.wake.wait_timeout(guard, wait) {
+                Ok(_) => continue,
+                Err(_) => {
+                    eprintln!("Investigation scheduling lock poisoned");
+                    return;
+                }
+            }
+        }
+        drop(guard);
+        if let Err(error) = sample_core(&core, trace.as_ref(), true) {
+            // A stopped/expired record is expected; other failures are retained by sample_core.
+            if let Ok(mut guard) = core.session.lock()
+                && let Some(session) = guard.as_mut()
+                && session.report.status == "active"
+            {
+                session.report.status = "stopped".into();
+                session.report.stop_reason = Some(format!("Periodic collection failed: {error:#}"));
+            }
+            return;
+        }
+        next = next_slot(next, period, Instant::now());
+    }
+}
+
+fn next_slot(previous: Instant, period: Duration, now: Instant) -> Instant {
+    let mut next = previous + period;
+    while next <= now {
+        next += period;
+    }
+    next
 }
 
 fn now() -> Result<String> {
@@ -278,11 +487,21 @@ fn elapsed(start: Instant) -> u64 {
 
 fn expire(session: &mut Session) {
     if session.report.status == "active"
-        && (session.report.samples.len() >= MAX_SAMPLES || elapsed(session.started) >= 600_000)
+        && (session.report.samples.len()
+            >= session
+                .report
+                .periodic
+                .as_ref()
+                .map_or(MAX_SAMPLES, |p| p.max_samples)
+            || elapsed(session.started)
+                >= session
+                    .report
+                    .periodic
+                    .as_ref()
+                    .map_or(600_000, |p| p.duration_ms))
     {
         session.report.status = "stopped".into();
-        session.report.stop_reason =
-            Some("Bounded sample count or ten-minute duration reached.".into());
+        session.report.stop_reason = Some("Configured sample count or duration reached.".into());
     }
 }
 
@@ -594,6 +813,7 @@ pub fn redacted_export(report: &Report) -> serde_json::Value {
         },
         "identity": report.identity, "symptom": report.symptom, "status": report.status,
         "started_unix_ms": report.started_unix_ms, "limits": report.limits,
+        "periodic": report.periodic,
         "stopped": report.stop_reason.is_some(),
         "samples": report.samples.iter().map(|sample| serde_json::json!({
             "index": sample.index, "captured_unix_ms": sample.captured_unix_ms, "elapsed_ms": sample.elapsed_ms,
@@ -693,6 +913,7 @@ mod tests {
             hypotheses: hypotheses(Symptom::FdLeak, &sample),
             samples: vec![sample],
             limits: serde_json::json!({}),
+            periodic: None,
         };
         let exported = redacted_export(&report);
         let json = exported.to_string();
@@ -722,6 +943,8 @@ mod tests {
         let sample = fixture();
         let mut session = Session {
             started: Instant::now() - Duration::from_secs(601),
+            last_collection_started: Instant::now(),
+            collecting: false,
             report: Report {
                 schema_version: 1,
                 identity: Identity {
@@ -741,9 +964,119 @@ mod tests {
                 samples: vec![sample],
                 hypotheses: vec![],
                 limits: serde_json::json!({}),
+                periodic: None,
             },
         };
         expire(&mut session);
         assert_eq!(session.report.status, "stopped");
+    }
+
+    #[test]
+    fn periodic_bounds_and_missed_slots_are_exact() {
+        for (interval_ms, duration_ms, max_samples) in [
+            (999, 2000, 2),
+            (60001, 60001, 2),
+            (1000, 999, 2),
+            (1000, 600001, 2),
+            (1000, 2000, 1),
+            (1000, 2000, 61),
+        ] {
+            assert!(
+                PeriodicOptions {
+                    interval_ms,
+                    duration_ms,
+                    max_samples
+                }
+                .validate()
+                .is_err()
+            );
+        }
+        PeriodicOptions {
+            interval_ms: 1000,
+            duration_ms: 600000,
+            max_samples: 60,
+        }
+        .validate()
+        .unwrap();
+        let now = Instant::now();
+        assert_eq!(
+            next_slot(
+                now,
+                Duration::from_secs(1),
+                now + Duration::from_millis(3400)
+            ),
+            now + Duration::from_secs(4)
+        );
+        assert_eq!(
+            next_slot(now, Duration::from_secs(1), now + Duration::from_secs(3)),
+            now + Duration::from_secs(4)
+        );
+    }
+
+    #[test]
+    fn stop_and_shutdown_cancel_waiting_worker_without_collection() {
+        let manager = InvestigationManager::new();
+        let started = Instant::now();
+        let periodic = PeriodicOptions {
+            interval_ms: 60000,
+            duration_ms: 600000,
+            max_samples: 3,
+        };
+        let report = Report {
+            schema_version: 1,
+            identity: Identity {
+                process: Target {
+                    pid: 1,
+                    start_ticks: "1".into(),
+                    pid_namespace: None,
+                    network_namespace: None,
+                },
+                boot_id: None,
+                mount_namespace: None,
+            },
+            symptom: Symptom::FdLeak,
+            status: "active".into(),
+            stop_reason: None,
+            started_unix_ms: "1".into(),
+            samples: vec![fixture()],
+            hypotheses: vec![],
+            limits: serde_json::json!({}),
+            periodic: Some(periodic.clone()),
+        };
+        *manager.core.session.lock().unwrap() = Some(Session {
+            started,
+            last_collection_started: started,
+            collecting: false,
+            report,
+        });
+        assert!(
+            manager
+                .sample(None)
+                .unwrap_err()
+                .to_string()
+                .contains("Periodic history")
+        );
+        let core = Arc::clone(&manager.core);
+        *manager.worker.lock().unwrap() = Some(thread::spawn(move || {
+            periodic_worker(core, started, periodic, None)
+        }));
+        assert_eq!(manager.stop().unwrap().samples.len(), 1);
+        manager.shutdown().unwrap();
+        assert!(started.elapsed() < Duration::from_secs(1));
+        let mut guard = manager.core.session.lock().unwrap();
+        let session = guard.as_mut().unwrap();
+        session.report.status = "active".into();
+        session.report.periodic = None;
+        session.collecting = true;
+        drop(guard);
+        assert!(
+            manager
+                .sample(None)
+                .unwrap_err()
+                .to_string()
+                .contains("in flight")
+        );
+        manager.shutdown().unwrap();
+        assert_eq!(manager.snapshot().unwrap().unwrap().samples.len(), 1);
     }
 }

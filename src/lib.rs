@@ -1,5 +1,6 @@
 pub mod binary;
 pub mod boot;
+pub mod capabilities;
 pub mod collector;
 pub mod cpu;
 pub mod debugger;
