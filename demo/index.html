@@ -7,14 +7,22 @@
   <meta name="theme-color" content="#101012">
   <title>LinuxScope &mdash; Linux internals, made visible</title>
   <link rel="icon" type="image/svg+xml" href="../favicon.svg?v=e857bb74190f">
-  <link rel="stylesheet" href="../style.css?v=b510cd5cfbae">
+  <link rel="stylesheet" href="../style.css?v=1ecaa7e8e682">
+  <link rel="stylesheet" href="../learning.css?v=0dc86787d97f">
+  <link rel="stylesheet" href="../profiling.css?v=6f8a2d6c94e8">
+  <link rel="stylesheet" href="../capabilities.css?v=3508a7fe7899">
   <script src="../demo-data.js?v=24df4a966c98" defer></script>
   <script src="../kernel-types-examples.js?v=aa3987944e23" defer></script>
   <script src="../health-catalog.js?v=c74c34f3c05a" defer></script>
   <script src="../health.js?v=9a18e7b04593" defer></script>
-  <script src="../course-data.js?v=bc061268aa93" defer></script>
-  <script src="../course.js?v=bef3c2c8fe51" defer></script>
-  <script src="../app.js?v=270c6a395c48" defer></script>
+  <script src="../investigation.js?v=36a5b049394e" defer></script>
+  <script src="../course-data.js?v=68db683dece4" defer></script>
+  <script src="../learning-models.js?v=50fa5eda526e" defer></script>
+  <script src="../course.js?v=7153847cf1e4" defer></script>
+  <script src="../terminal.js?v=72269b1566f3" defer></script>
+  <script src="../profiling.js?v=337bdf26a14b" defer></script>
+  <script src="../capabilities.js?v=fa2426c2ce62" defer></script>
+  <script src="../app.js?v=ce8e9f7df73e" defer></script>
 </head>
 <body>
   <svg class="icon-definitions" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
@@ -118,6 +126,7 @@
         </aside>
       </section>
       <section id="health-view" hidden aria-label="Health and warnings">
+        <div id="investigation-mount"></div>
         <div id="health-error" class="error-notice" role="alert" hidden></div>
         <p id="health-summary" class="observation" role="status">No health observations collected. Unknown is not healthy.</p>
         <p id="health-source" class="cpu-summary"></p>
@@ -223,6 +232,7 @@
       </section>
       <section id="trace-view" hidden aria-label="User kernel timeline and tracing">
         <article class="reading-card"><h3>Follow the layers, not an assumption</h3><p>Resolver configuration describes possible policy, not proof it was used. Syscall evidence can expose a file open, socket creation or send/receive. Match the observed FD/socket endpoints before inspecting candidate packet layers. These observations are not an atomic end-to-end causal trace; NSS/library calls and encrypted DNS are not reconstructed.</p><div class="investigation-controls"><button class="button secondary" data-view="resolver">Inspect resolver policy</button><button class="button secondary" data-view="sockets">Follow socket / FD evidence</button><button class="button secondary" data-view="traffic">Open Traffic / packets</button></div></article>
+        <div id="capabilities-mount"></div>
         <article class="reading-card"><h3>User / kernel boundaries</h3><p>Explicit attachment to initially observed selected threads. strace records syscall entry/return boundaries, not complete kernel internals or user stacks. Syscall wall duration is not CPU time. perf stat reports actual counters, not a chronological syscall trace. Optional tools and kernel policy may deny attachment; no eBPF backend is claimed.</p><div class="investigation-controls"><label>Backend <select id="trace-backend"><option value="strace">strace / syscall timeline</option><option value="perf_stat">perf stat / counters</option></select></label><label>Duration (ms) <input id="trace-duration" type="number" min="100" max="30000" value="2000"></label><label>TIDs (comma-separated, empty = initial threads) <input id="trace-tids" inputmode="numeric"></label><button id="trace-start" class="button">Start trace</button><button id="trace-stop" class="button secondary">Stop</button><button id="trace-poll" class="button secondary">Update session</button></div><p id="trace-status" role="status">No trace started.</p><div id="trace-error" class="error-notice" role="alert" hidden></div></article>
         <div id="trace-report" class="reading-card thread-panel"></div>
       </section>
@@ -258,8 +268,17 @@
       <article id="overview-insight" class="insight-strip"><div class="insight-icon"><svg class="icon"><use href="#i-book"/></svg></div><div><strong>The system makes more sense when you can follow the references.</strong><p>Process &rarr; descriptor &rarr; open file description &rarr; inode. Explore what each layer owns.</p></div><button class="text-button" data-view="learn">Understand the model<svg class="icon"><use href="#i-arrow"/></svg></button></article>
       <details id="warnings-panel" class="warnings-panel"><summary><span class="tiny-dot"></span>Collection notes<span id="warning-count" class="count-pill">0</span></summary><pre id="warnings">No snapshot collected yet.</pre></details>
     </div>
-    <footer class="statusbar"><span><span id="status-dot" class="tiny-dot"></span><span id="status" role="status">Connecting to collector...</span></span><span id="footer-source">procfs collector<span class="notice-divider">/</span>explicit investigation controls</span></footer>
+    <footer class="statusbar"><span><span id="status-dot" class="tiny-dot"></span><span id="status" role="status">Connecting to collector...</span></span><button id="terminal-toggle" type="button" class="text-button" aria-controls="terminal-panel" aria-expanded="false">Terminal</button><span id="footer-source">procfs collector<span class="notice-divider">/</span>explicit investigation controls</span></footer>
   </main>
+  <section id="terminal-panel" class="terminal-panel" aria-label="Local terminal" hidden>
+    <header class="terminal-heading"><strong>Local terminal</strong><span id="terminal-status" role="status">Disabled by default. Restart with --enable-terminal, then authorize explicitly.</span><button id="terminal-close" class="text-button" type="button">Close terminal</button></header>
+    <p class="terminal-warning">Real shell with the server user's current permissions. NOT read-only, NOT a sandbox. No elevation or entry into the selected PID's namespaces. Commands may change or delete files.</p>
+    <p id="terminal-identity" class="mono">Execution identity and initial cwd are shown only after authorization. A running shell can change its cwd.</p>
+    <div id="terminal-auth" class="terminal-auth"><label for="terminal-token">Console capability</label><input id="terminal-token" type="password" autocomplete="off" spellcheck="false" placeholder="Ephemeral token from server console"><button id="terminal-start" type="button" class="button secondary">Authorize terminal</button></div>
+    <p id="terminal-error" class="terminal-error" role="alert"></p>
+    <div class="terminal-prepare"><div id="terminal-shortcuts" aria-label="Prepare process resource command"></div><label for="terminal-preview">Prepared command (never sent to shell)</label><textarea id="terminal-preview" class="mono" rows="2" readonly spellcheck="false"></textarea><button id="terminal-copy" type="button" class="text-button" disabled>Copy prepared command</button><p id="terminal-command-context" role="status"></p></div>
+    <div id="terminal-host"></div>
+  </section>
   <dialog id="command-dialog" aria-label="Search navigation"><div class="palette-search"><svg class="icon"><use href="#i-search"/></svg><input id="command-filter" placeholder="Where would you like to go?" aria-label="Search navigation"><button id="command-close" class="text-button">Esc</button></div><div id="command-results"></div><div class="palette-footer">Navigate LinuxScope<span>Nothing here executes a shell command</span></div></dialog>
   <dialog id="shortcut-dialog" aria-labelledby="shortcut-title"><div class="dialog-heading"><h2 id="shortcut-title">A little less clicking</h2><button class="text-button" id="shortcut-close">Close</button></div><dl class="shortcut-list"><dt>Search navigation</dt><dd><kbd>Ctrl / Cmd K</kbd></dd><dt>Switch section</dt><dd><kbd>1</kbd> &ndash; <kbd>9</kbd></dd><dt>Memory / storage</dt><dd><kbd>M</kbd> / <kbd>D</kbd></dd><dt>Traffic / timeline</dt><dd><kbd>N</kbd> / <kbd>T</kbd></dd><dt>Kernel type layouts</dt><dd><kbd>K</kbd></dd><dt>Filter processes</dt><dd><kbd>/</kbd></dd><dt>Move between processes</dt><dd><kbd>&uarr;</kbd> <kbd>&darr;</kbd></dd><dt>Inspect process</dt><dd><kbd>Enter</kbd></dd><dt>Refresh snapshot</dt><dd><kbd>R</kbd></dd><dt>Keyboard shortcuts</dt><dd><kbd>?</kbd></dd></dl></dialog>
   <div id="toast" class="toast" role="status" hidden></div>

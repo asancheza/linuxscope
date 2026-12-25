@@ -42,6 +42,7 @@ const text = (id, value) => { $(id).textContent = String(value); };
 const number = (value) => value.toLocaleString("en-US");
 const gib = (value) => (value / 1073741824).toFixed(1);
 let toastTimeout;
+let profilingEnabled = false;
 const sessions = { traffic: null, trace: null };
 const sessionBusy = new Set();
 let kernelReport = null;
@@ -361,6 +362,7 @@ function selectProcess(pid) {
   const process = state.snapshot?.processes.find((p) => p.pid === pid);
   state.startTicks = process ? String(process.start_ticks) : null;
   state.selectionInvalid = false;
+  updateTerminalContext();
   $("traffic-inode").value = "";
   state.version++;
   $("inspector-content").hidden = true;
@@ -450,7 +452,12 @@ function renderInspector(detail) {
     button.type = "button";
     button.setAttribute("aria-label", `Copy ${command}`);
     button.addEventListener("click", () => copyCommand(command));
-    item.append(el("code", "", command), button);
+    const prepare = el("button", "copy-button", "Prepare");
+    prepare.type = "button";
+    prepare.setAttribute("aria-label", `Prepare in terminal: ${command}`);
+    const identity = { pid: process.pid, start_ticks: String(process.start_ticks) };
+    prepare.addEventListener("click", () => prepareTerminalCommand(command, "Process inspector", identity));
+    item.append(el("code", "", command), button, prepare);
     $("quick-commands").append(item);
   }
   const unlinked = detail.descriptors.filter((fd) => fd.kind === "file" && fd.unlinked);
@@ -857,6 +864,7 @@ function renderSnapshot(snapshot) {
   state.snapshot = snapshot;
   const observed = snapshot.selected?.process ?? snapshot.processes.find((process) => process.pid === state.pid);
   state.selectionInvalid = state.pid != null && (!observed || String(observed.start_ticks) !== state.startTicks);
+  updateTerminalContext();
   text("process-identity", state.pid == null ? "No process selected"
     : `PID ${state.pid} · start ${state.startTicks}${state.selectionInvalid ? " · lifetime unavailable/changed; select again" : ""}`);
   const system = snapshot.system;
@@ -1128,6 +1136,7 @@ $("menu-backdrop").addEventListener("click", () => {
   $("menu-toggle").setAttribute("aria-expanded", "false");
 });
 document.addEventListener("keydown", (event) => {
+  if (event.target.closest("#terminal-panel")) return;
   if ($("concept-dialog").open) return;
   if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "k") {
     event.preventDefault();
@@ -1175,6 +1184,7 @@ async function loadCapabilities() {
   }
   try {
     const report = await api("capabilities");
+    profilingEnabled = report.tracing_enabled;
     text("traffic-status", `${report.capture_enabled ? "Capture opted in" : "Capture disabled; restart with --enable-capture"}. ${report.capture_note}`);
     text("trace-status", `${report.tracing_enabled ? "Tracing opted in" : "Tracing disabled; restart with --enable-tracing"}. ${report.tracing_note}`);
     text("storage-root", `Server root: ${report.storage_root}. Relative paths only; no symlink following or contents. ${report.storage_error ?? ""}`);
@@ -1191,6 +1201,13 @@ if (demo) {
 }
 resetLab();
 initializeHealth();
+window.LinuxScopeCapabilities?.mount($("capabilities-mount"), { demo });
+window.LinuxScopeInvestigation?.mount($("investigation-mount"), { api, demo, getIdentity: selectedIdentity, getSnapshot: () => state.snapshot, el, renderEvidence,
+  openLesson: (id) => { setView("learn"); courseShowLesson(id, true); }, prepare: prepareTerminalCommand });
+window.LinuxScopeProfiling?.mount($("trace-view"), { demo, enabled: () => profilingEnabled,
+  getIdentity: () => { const identity = selectedIdentity(); return { pid: identity.pid, startTicks: identity.start_ticks }; },
+  api: (path, body) => api(path.replace(/^\/api\//, ""), body) });
+initializeTerminal();
 initializeCourse();
 const initialView = new URLSearchParams(location.search).get("view");
 setView(initialView && Object.hasOwn(views, initialView) ? initialView : "overview");
